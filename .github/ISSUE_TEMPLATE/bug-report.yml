@@ -1,0 +1,72 @@
+name: Bug report
+description: Report a bug in Snake 3D or Puppygirl vs Jelenie
+title: "[bug] "
+labels: ["triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. The DAO triages every report here.
+        Blockers, especially mobile blockers, get fixed before new mode packs.
+        Tip: Puppygirl vs Jelenie has an in-game ladybug button that fills most of this in for you, screenshot included.
+  - type: dropdown
+    id: game
+    attributes:
+      label: Game
+      description: Which game is broken?
+      options:
+        - Snake 3D
+        - Puppygirl vs Jelenie
+        - Both games
+    validations:
+      required: true
+  - type: input
+    id: mode
+    attributes:
+      label: Mode
+      description: Mode name or id, or the full link with ?mode= if you have it
+      placeholder: "hc-006381-first-gather-on-the-pipe"
+    validations:
+      required: false
+  - type: input
+    id: device
+    attributes:
+      label: Device
+      description: Phone, tablet or computer, model if you know it
+      placeholder: "phone, Android"
+    validations:
+      required: true
+  - type: input
+    id: browser
+    attributes:
+      label: Browser
+      description: Browser name and version if you know it
+      placeholder: "Chrome, Safari, Firefox"
+    validations:
+      required: false
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened
+      description: What you saw, step by step if you can
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What should happen
+      description: What you expected instead
+    validations:
+      required: true
+  - type: markdown
+    attributes:
+      value: |
+        **Screenshot:** drag a screenshot into the box below if you have one.
+        A picture of the broken thing helps more than a paragraph.
+  - type: textarea
+    id: screenshot
+    attributes:
+      label: Screenshot
+      description: Drag and drop a screenshot here, or write none
+    validations:
+      required: false

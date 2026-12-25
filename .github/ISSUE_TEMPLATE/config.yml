@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Play Snake 3D
+    url: https://antlerpaw.github.io/snake-3d/
+    about: Try the game first, and grab the ?mode= link if a mode is broken
+  - name: Play Puppygirl vs Jelenie
+    url: https://antlerpaw.github.io/puppygirl-vs-jelenie/
+    about: The in-game ladybug button reports bugs with a screenshot attached
+  - name: Antler & Paw Labs
+    url: https://github.com/antlerpaw
+    about: The orgia behind the games
