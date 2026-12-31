@@ -74,13 +74,64 @@ export function createSummary(report) {
   if (detectMobileBlocker(report)) lines.push('- **Priority:** mobile blocker; investigate before new mode work.');
   return lines.join('\n');
 }
+const WORD_RE = /[\p{L}\p{N}]+/gu;
+export function normalizeReportText(value) {
+  return String(value || '').normalize('NFKD').replace(/[\u0300-\u036f]/gu, '').toLocaleLowerCase()
+    .replace(/[’‘`´]/gu, "'").replace(/['’]/gu, '').match(WORD_RE)?.join(' ') || '';
+}
+function reportTokens(report) {
+  return new Set(normalizeReportText([report.title, report.game, report.mode, report.steps, report.expected, report.body].filter(Boolean).join(' ')).split(/\s+/u).filter(token => token.length > 1));
+}
+export function findDuplicateReports(reports, threshold = 0.65) {
+  if (!Array.isArray(reports)) throw new TypeError('Reports must be an array.');
+  const indexed = reports.map((report, index) => ({ report, index, tokens: reportTokens(report) }));
+  const duplicates = [];
+  for (let left = 0; left < indexed.length; left++) for (let right = left + 1; right < indexed.length; right++) {
+    const a = indexed[left], b = indexed[right];
+    if (!a.tokens.size || !b.tokens.size) continue;
+    let shared = 0;
+    for (const token of a.tokens) if (b.tokens.has(token)) shared++;
+    const similarity = shared / (a.tokens.size + b.tokens.size - shared);
+    if (similarity >= threshold) duplicates.push({ first: a.index, second: b.index, similarity: Number(similarity.toFixed(3)) });
+  }
+  return duplicates;
+}
+export function createAgeReport(reports, { now = new Date(), buckets = [1, 7, 30] } = {}) {
+  if (!Array.isArray(reports)) throw new TypeError('Reports must be an array.');
+  const at = now instanceof Date ? now.getTime() : new Date(now).getTime();
+  if (!Number.isFinite(at)) throw new TypeError('now must be a valid date.');
+  const open = reports.map((report, index) => ({ report, index, time: new Date(report.createdAt ?? report.created ?? report.openedAt).getTime() }))
+    .filter(item => !/^(closed|resolved|done|complete|completed)$/iu.test(String(item.report.status || 'open')))
+    .filter(item => Number.isFinite(item.time));
+  const days = item => Math.max(0, Math.floor((at - item.time) / 86400000));
+  const counts = buckets.map((limit, index) => ({ days: limit, count: open.filter(item => days(item) >= (index ? buckets[index - 1] : 0) && days(item) < limit).length }));
+  const oldest = [...open].sort((a, b) => a.time - b.time)[0];
+  return { openCount: open.length, buckets: [...counts, { days: `${buckets.at(-1)}+`, count: open.filter(item => days(item) >= buckets.at(-1)).length }], oldest: oldest ? { index: oldest.index, ageDays: days(oldest), title: oldest.report.title || oldest.report.game || '' } : null };
+}
+export function createBatchSummary(reports, options = {}) {
+  const duplicates = findDuplicateReports(reports, options.threshold);
+  const age = createAgeReport(reports, options);
+  const lines = ['### Bug report overview', `- **Reports:** ${reports.length}`, `- **Potential duplicates:** ${duplicates.length}`];
+  for (const pair of duplicates) lines.push(`  - Reports ${pair.first + 1} and ${pair.second + 1} (${Math.round(pair.similarity * 100)}% token similarity)`);
+  lines.push(`- **Open reports with dates:** ${age.openCount}`, `- **Age buckets:** ${age.buckets.map(bucket => `${bucket.days} days: ${bucket.count}`).join(', ')}`, `- **Oldest open:** ${age.oldest ? `${age.oldest.title || `Report ${age.oldest.index + 1}`} (${age.oldest.ageDays} days)` : 'none'}`);
+  return lines.join('\n');
+}
 export function usage() {
-  return `Usage: node tools/triage.mjs [--help] <report-file>\n\nParse a Markdown or plain-text bug report and print a team-ready triage summary.\nUse '-' to read from stdin. Exit codes: 0 complete report, 1 incomplete report, 2 invalid arguments or unreadable input.`;
+  return `Usage: node tools/triage.mjs [--help] <report-file>\n       node tools/triage.mjs --batch <reports.json>\n\nParse one Markdown or plain-text bug report, or analyze an array of JSON reports for duplicates and age/SLA buckets.\nUse '-' to read from stdin. Batch reports use title, createdAt, status, game, steps and expected fields. Exit codes: 0 complete report, 1 incomplete report, 2 invalid arguments or unreadable input.`;
 }
 export async function runCli(args, io = { stdout: process.stdout, stderr: process.stderr, readFile }) {
   if (args.includes('--help') || args.includes('-h')) {
     if (args.length > 1) { io.stderr.write('Error: --help cannot be combined with other arguments.\n'); return 2; }
     io.stdout.write(`${usage()}\n`); return 0;
+  }
+  if (args[0] === '--batch') {
+    if (args.length !== 2) { io.stderr.write(`Error: --batch expects one JSON file.\n${usage()}\n`); return 2; }
+    try {
+      const content = args[1] === '-' ? await new Promise((resolve, reject) => { let data = ''; process.stdin.setEncoding('utf8'); process.stdin.on('data', chunk => data += chunk); process.stdin.on('end', () => resolve(data)); process.stdin.on('error', reject); }) : await io.readFile(args[1], 'utf8');
+      const reports = JSON.parse(content);
+      if (!Array.isArray(reports)) throw new TypeError('JSON input must be an array of reports.');
+      io.stdout.write(`${createBatchSummary(reports)}\n`); return 0;
+    } catch (error) { io.stderr.write(`Error: cannot analyze reports: ${error.message}\n`); return 2; }
   }
   if (args.length !== 1 || (args[0].startsWith('-') && args[0] !== '-')) {
     io.stderr.write(`Error: expected exactly one report file.\n${usage()}\n`); return 2;

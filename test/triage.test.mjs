@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
-import { assessCompleteness, createSummary, detectMobileBlocker, parseReport, suggestLabels, LABELS } from '../tools/triage.mjs';
+import { assessCompleteness, createSummary, detectMobileBlocker, parseReport, suggestLabels, LABELS, findDuplicateReports, createAgeReport, createBatchSummary } from '../tools/triage.mjs';
 
 const fixture = name => readFile(new URL(`./fixtures/${name}`, import.meta.url), 'utf8');
 const cli = (...args) => spawnSync(process.execPath, ['tools/triage.mjs', ...args], { encoding: 'utf8' });
@@ -84,4 +84,32 @@ test('CLI reports unreadable input with status 2', () => {
   const result = cli('test/fixtures/no-such-report.md');
   assert.equal(result.status, 2);
   assert.match(result.stderr, /cannot read report/);
+});
+test('finds near duplicate reports after title/body normalization', () => {
+  const reports = [
+    { title: 'Game won’t start!', steps: 'Open Snake 3D on Android; blank screen appears.' },
+    { title: 'game wont start', steps: 'Open Snake 3D on Android, blank screen appears' },
+  ];
+  assert.deepEqual(findDuplicateReports(reports), [{ first: 0, second: 1, similarity: 1 }]);
+});
+test('does not report unrelated reports as duplicates', () => {
+  const reports = [{ title: 'Audio crackles', steps: 'Sound breaks in desktop menu' }, { title: 'Login button missing', steps: 'Cannot submit account form' }];
+  assert.deepEqual(findDuplicateReports(reports), []);
+});
+test('age report puts exact age boundaries in the next bucket and identifies oldest open', () => {
+  const now = new Date('2026-12-31T00:00:00Z');
+  const reports = [
+    { title: 'one day', createdAt: '2026-12-30T00:00:00Z' },
+    { title: 'seven days', createdAt: '2026-12-24T00:00:00Z' },
+    { title: 'oldest', createdAt: '2026-11-01T00:00:00Z' },
+    { title: 'closed old', createdAt: '2026-01-01T00:00:00Z', status: 'closed' },
+  ];
+  const result = createAgeReport(reports, { now });
+  assert.deepEqual(result.buckets, [{ days: 1, count: 0 }, { days: 7, count: 1 }, { days: 30, count: 1 }, { days: '30+', count: 1 }]);
+  assert.deepEqual(result.oldest, { index: 2, ageDays: 60, title: 'oldest' });
+});
+test('empty batch input produces zero counts and no oldest report', () => {
+  assert.deepEqual(createAgeReport([], { now: '2026-12-31T00:00:00Z' }), { openCount: 0, buckets: [{ days: 1, count: 0 }, { days: 7, count: 0 }, { days: 30, count: 0 }, { days: '30+', count: 0 }], oldest: null });
+  assert.match(createBatchSummary([]), /Oldest open:\*\* none/);
+  assert.deepEqual(findDuplicateReports([]), []);
 });
