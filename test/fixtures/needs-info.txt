@@ -1,0 +1,4 @@
+Gra: Snake 3D
+Kroki: Open the game; it freezes.
+Oczekiwane: The round should begin.
+Zrzut ekranu: tak
