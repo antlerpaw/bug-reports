@@ -172,11 +172,61 @@ export function formatTrendReport(trend, format = 'markdown') {
   const lines = ['### Bug report trends', '', '| Week starting | Opened | Closed | Blockers | Mobile |', '| --- | ---: | ---: | ---: | ---: |', ...trend.weeks.map(bin => `| ${bin.week} | ${bin.opened} | ${bin.closed} | ${bin.blockers} | ${bin.mobile} |`), '', `- **Totals:** ${trend.totals.opened} opened, ${trend.totals.closed} closed; ${trend.totals.openNow} currently open (${trend.totals.blockers} blockers).`, `- **Regression signals:** ${trend.regressions.length ? trend.regressions.map(item => item.metric === 'opened' ? `opened reports rose to ${item.latest} from a prior weekly average of ${item.previousWeeklyAverage}` : `${item.latest} new blocker(s) appeared`).join('; ') : 'none'}`];
   return lines.join('\n');
 }
+const CLOSED_STATES = /^(closed|resolved|done|complete|completed)$/iu;
+function snapshotKey(report, index, keyField = 'id') {
+  const value = report?.[keyField] ?? report?.id ?? report?.number ?? report?.url ?? report?.title;
+  if (value === undefined || value === null || String(value).trim() === '') throw new TypeError(`Report at index ${index} has no identity; provide ${keyField}, id, number, url, or title.`);
+  return String(value).trim().toLocaleLowerCase();
+}
+function snapshotClosed(report) { return CLOSED_STATES.test(String(report.status || 'open').trim()); }
+function snapshotBlocker(report) { return suggestLabels(parseReportFields(report)).includes('blocker'); }
+export function compareSnapshots(previous, current, { key = 'id' } = {}) {
+  if (!Array.isArray(previous) || !Array.isArray(current)) throw new TypeError('Both snapshots must be arrays of reports.');
+  if (typeof key !== 'string' || !key.trim()) throw new TypeError('key must be a non-empty field name.');
+  const indexSnapshot = (reports, name) => {
+    const map = new Map();
+    reports.forEach((report, index) => {
+      if (!report || typeof report !== 'object' || Array.isArray(report)) throw new TypeError(`${name} report at index ${index} must be an object.`);
+      const id = snapshotKey(report, index, key);
+      if (map.has(id)) throw new TypeError(`${name} snapshot contains duplicate identity: ${id}.`);
+      map.set(id, report);
+    });
+    return map;
+  };
+  const before = indexSnapshot(previous, 'Previous');
+  const after = indexSnapshot(current, 'Current');
+  const changes = { added: [], removed: [], closed: [], reopened: [], statusChanged: [], newBlockers: [], clearedBlockers: [] };
+  for (const [id, report] of after) {
+    const old = before.get(id);
+    if (!old) { changes.added.push(id); if (snapshotBlocker(report)) changes.newBlockers.push(id); continue; }
+    const wasClosed = snapshotClosed(old), isClosed = snapshotClosed(report);
+    if (!wasClosed && isClosed) changes.closed.push(id);
+    if (wasClosed && !isClosed) changes.reopened.push(id);
+    if (String(old.status || 'open').toLocaleLowerCase() !== String(report.status || 'open').toLocaleLowerCase()) changes.statusChanged.push({ id, from: old.status || 'open', to: report.status || 'open' });
+    if (!snapshotBlocker(old) && snapshotBlocker(report)) changes.newBlockers.push(id);
+    if (snapshotBlocker(old) && !snapshotBlocker(report)) changes.clearedBlockers.push(id);
+  }
+  for (const id of before.keys()) if (!after.has(id)) changes.removed.push(id);
+  const regressions = [];
+  if (changes.newBlockers.length) regressions.push({ metric: 'new_blockers', count: changes.newBlockers.length, reports: changes.newBlockers });
+  if (changes.reopened.length) regressions.push({ metric: 'reopened', count: changes.reopened.length, reports: changes.reopened });
+  return { previousCount: previous.length, currentCount: current.length, changes, regressions };
+}
+export function formatSnapshotDiff(diff, format = 'markdown') {
+  if (!['markdown', 'json'].includes(format)) throw new TypeError('format must be markdown or json.');
+  if (format === 'json') return JSON.stringify(diff, null, 2);
+  const labels = { added: 'Nowe', removed: 'Usunięte', closed: 'Zamknięte', reopened: 'Ponownie otwarte', newBlockers: 'Nowe blokery', clearedBlockers: 'Usunięte blokery' };
+  const lines = ['### Porównanie zrzutów zgłoszeń', '', `- **Poprzedni zrzut:** ${diff.previousCount}`, `- **Bieżący zrzut:** ${diff.currentCount}`];
+  for (const [key, title] of Object.entries(labels)) lines.push(`- **${title}:** ${diff.changes[key].length ? diff.changes[key].map(x => typeof x === 'string' ? x : x.id).join(', ') : 'brak'}`);
+  lines.push(`- **Zmiany statusu:** ${diff.changes.statusChanged.length ? diff.changes.statusChanged.map(x => `${x.id}: ${x.from} → ${x.to}`).join('; ') : 'brak'}`);
+  lines.push(`- **Sygnały regresji:** ${diff.regressions.length ? diff.regressions.map(x => `${x.metric} (${x.count})`).join(', ') : 'brak'}`);
+  return lines.join('\n');
+}
 function parseReportFields(report) {
   return { game: report.game || '', mode: report.mode || '', device: report.device || '', browser: report.browser || '', steps: report.steps || '', expected: report.expected || '', screenshot: report.screenshot ?? null };
 }
 export function usage() {
-  return `Usage: node tools/triage.mjs [--help] <report-file>\n       node tools/triage.mjs --batch [--format text|json] <reports.json>\n       node tools/triage.mjs --trends [--format markdown|csv|json] [--weeks N] <reports.json>\n\nParse one Markdown or plain-text bug report, analyze duplicates and age buckets, or export weekly triage trends with regression signals.\nUse '-' to read from stdin. Batch reports use title, createdAt, status, game, mode, device, browser, steps, expected and screenshot fields. Exit codes: 0 complete report, 1 incomplete report, 2 invalid arguments or unreadable input.`;
+  return `Usage: node tools/triage.mjs [--help] <report-file>\n       node tools/triage.mjs --batch [--format text|json] <reports.json>\n       node tools/triage.mjs --trends [--format markdown|csv|json] [--weeks N] <reports.json>\n       node tools/triage.mjs --compare <previous.json> <current.json> [--format markdown|json] [--key FIELD]\n\nParse one Markdown or plain-text bug report, analyze batches, compare two report snapshots, or export weekly trends. Use '-' to read from stdin. Snapshot identities use FIELD, id, number, url, or title. Exit codes: 0 success, 1 incomplete single report, 2 invalid arguments or unreadable input.`;
 }
 export async function runCli(args, io = { stdout: process.stdout, stderr: process.stderr, readFile }) {
   if (args.includes('--help') || args.includes('-h')) {
@@ -213,6 +263,29 @@ export async function runCli(args, io = { stdout: process.stdout, stderr: proces
       const trend = createTrendReport(reports, { weeks });
       io.stdout.write(`${format === 'json' ? JSON.stringify(trend, null, 2) : formatTrendReport(trend, format)}\n`); return 0;
     } catch (error) { io.stderr.write(`Error: cannot create trends: ${error.message}\n`); return 2; }
+  }
+  if (args[0] === '--compare') {
+    let format = 'markdown', key = 'id';
+    const positional = [];
+    for (let i = 1; i < args.length; i++) {
+      if (args[i] === '--format' && args[i + 1]) { format = args[++i]; }
+      else if (args[i] === '--key' && args[i + 1]) { key = args[++i]; }
+      else positional.push(args[i]);
+    }
+    if (positional.length !== 2 || !['markdown', 'json'].includes(format)) { io.stderr.write(`Error: invalid compare arguments.\n${usage()}\n`); return 2; }
+    try {
+      let stdinContent;
+      const read = async file => {
+        if (file === '-') {
+          if (stdinContent === undefined) stdinContent = await new Promise((resolve, reject) => { let data = ''; process.stdin.setEncoding('utf8'); process.stdin.on('data', chunk => data += chunk); process.stdin.on('end', () => resolve(data)); process.stdin.on('error', reject); });
+          return JSON.parse(stdinContent);
+        }
+        return JSON.parse(await io.readFile(file, 'utf8'));
+      };
+      const previous = await read(positional[0]);
+      const current = await read(positional[1]);
+      io.stdout.write(`${formatSnapshotDiff(compareSnapshots(previous, current, { key }), format)}\n`); return 0;
+    } catch (error) { io.stderr.write(`Error: cannot compare snapshots: ${error.message}\n`); return 2; }
   }
   if (args.length !== 1 || (args[0].startsWith('-') && args[0] !== '-')) {
     io.stderr.write(`Error: expected exactly one report file.\n${usage()}\n`); return 2;

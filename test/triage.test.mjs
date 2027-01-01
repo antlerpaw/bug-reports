@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
-import { assessCompleteness, createSummary, detectMobileBlocker, parseReport, suggestLabels, LABELS, findDuplicateReports, createAgeReport, createBatchSummary, createTrendReport, formatTrendReport } from '../tools/triage.mjs';
+import { assessCompleteness, createSummary, detectMobileBlocker, parseReport, suggestLabels, LABELS, findDuplicateReports, createAgeReport, createBatchSummary, createTrendReport, formatTrendReport, compareSnapshots, formatSnapshotDiff } from '../tools/triage.mjs';
 
 const fixture = name => readFile(new URL(`./fixtures/${name}`, import.meta.url), 'utf8');
 const cli = (...args) => spawnSync(process.execPath, ['tools/triage.mjs', ...args], { encoding: 'utf8' });
@@ -177,4 +177,39 @@ test('trend CLI exports CSV and rejects invalid week windows', () => {
   assert.match(csv.stdout, /^"week","opened","closed"/);
   const invalid = cli('--trends', '--weeks', '1', '-');
   assert.equal(invalid.status, 2);
+});
+test('snapshot comparison classifies intake, closure, reopening and blocker changes', () => {
+  const previous = [
+    { id: 'a', status: 'open', game: 'Snake', device: 'Android phone', steps: 'Menu color is wrong' },
+    { id: 'b', status: 'open', title: 'Close me' },
+    { id: 'c', status: 'closed', title: 'Reopen me' },
+    { id: 'd', status: 'open', title: 'Removed report' },
+  ];
+  const current = [
+    { id: 'a', status: 'open', game: 'Snake', device: 'Android phone', steps: 'Cannot start; blank screen', expected: 'Game starts' },
+    { id: 'b', status: 'closed', title: 'Close me' },
+    { id: 'c', status: 'open', title: 'Reopen me' },
+    { id: 'e', status: 'open', game: 'Puppygirl', device: 'Android phone', steps: 'Cannot start; blank screen', expected: 'Game starts' },
+  ];
+  assert.deepEqual(compareSnapshots(previous, current), {
+    previousCount: 4, currentCount: 4,
+    changes: { added: ['e'], removed: ['d'], closed: ['b'], reopened: ['c'], statusChanged: [{ id: 'b', from: 'open', to: 'closed' }, { id: 'c', from: 'closed', to: 'open' }], newBlockers: ['a', 'e'], clearedBlockers: [] },
+    regressions: [{ metric: 'new_blockers', count: 2, reports: ['a', 'e'] }, { metric: 'reopened', count: 1, reports: ['c'] }],
+  });
+});
+test('snapshot comparison validates identities and supports a custom identity field', () => {
+  assert.throws(() => compareSnapshots([{}], []), /no identity/);
+  assert.throws(() => compareSnapshots([{ id: 'x' }, { id: 'X' }], []), /duplicate identity/);
+  assert.deepEqual(compareSnapshots([{ issue: 'AP-1' }], [{ issue: 'AP-1', status: 'closed' }], { key: 'issue' }).changes.closed, ['ap-1']);
+  assert.throws(() => compareSnapshots([], {}), /arrays/);
+});
+test('snapshot diff formats Polish Markdown and JSON and CLI reads two files', () => {
+  const diff = compareSnapshots([{ id: 'one', status: 'open' }], [{ id: 'one', status: 'closed' }]);
+  assert.match(formatSnapshotDiff(diff), /### Porównanie zrzutów zgłoszeń/);
+  assert.match(formatSnapshotDiff(diff), /Zamknięte:\*\* one/);
+  assert.deepEqual(JSON.parse(formatSnapshotDiff(diff, 'json')), diff);
+  assert.throws(() => formatSnapshotDiff(diff, 'csv'), TypeError);
+  const cliResult = spawnSync(process.execPath, ['tools/triage.mjs', '--compare', '-', '-', '--format', 'json'], { encoding: 'utf8', input: JSON.stringify([{ id: 'one' }]) });
+  assert.equal(cliResult.status, 0);
+  assert.equal(JSON.parse(cliResult.stdout).changes.added.length, 0);
 });
