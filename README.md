@@ -76,7 +76,7 @@ node tools/triage.mjs --compare old.json new.json --format json --key issue
 npm test
 ```
 
-The trends command groups dated reports by UTC week and exports Markdown, CSV or JSON. It counts opened and closed reports, current open reports, blockers and mobile reports, and flags a 50%+ rise in weekly volume or blockers appearing after blocker-free weeks. Reports without dates are excluded from weekly counts; undated reports are also excluded from the current open count.
+The trends command groups dated reports by UTC week and exports Markdown, CSV or JSON. It counts opened and closed reports, current open reports, blockers and mobile reports, and flags a 50%+ rise in weekly volume or blockers appearing after blocker-free weeks. It also groups currently open reports into age buckets (0, 1–6, 7–29 and 30+ days) by severity. Severity accepts `critical`/`blocker`/`P0`, `high`/`P1`, `medium`/`normal`/`P2`, and `low`/`P3`; missing or unknown values are counted as unspecified. Reports without dates are excluded from weekly counts and current open counts. Invalid JSON rows (not objects) are rejected with exit status 2.
 
 The compare command diffs two JSON arrays of report snapshots. It reports added and removed reports, closures, reopenings, status changes and blocker changes, and flags new blockers and reopened reports as regression signals. Identity is taken from `id`, `number`, `url` or `title`; pass `--key FIELD` to select another stable field. Output is Polish Markdown by default or structured JSON.
 

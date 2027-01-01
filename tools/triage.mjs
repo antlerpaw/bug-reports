@@ -145,6 +145,9 @@ function weekStart(time) {
 }
 export function createTrendReport(reports, { now = new Date(), weeks = 8 } = {}) {
   if (!Array.isArray(reports)) throw new TypeError('Reports must be an array.');
+  reports.forEach((report, index) => {
+    if (!report || typeof report !== 'object' || Array.isArray(report)) throw new TypeError(`Report at index ${index} must be an object.`);
+  });
   const at = now instanceof Date ? now.getTime() : new Date(now).getTime();
   if (!Number.isFinite(at)) throw new TypeError('now must be a valid date.');
   if (!Number.isInteger(weeks) || weeks < 2 || weeks > 104) throw new RangeError('weeks must be an integer from 2 to 104.');
@@ -155,6 +158,9 @@ export function createTrendReport(reports, { now = new Date(), weeks = 8 } = {})
     const date = new Date(start); date.setUTCDate(date.getUTCDate() + i * 7);
     return { week: date.toISOString().slice(0, 10), opened: 0, closed: 0, blockers: 0, mobile: 0 };
   });
+  const ageLimits = [1, 7, 30];
+  const severityOrder = ['critical', 'high', 'medium', 'low', 'unspecified'];
+  const ageSeverity = [...ageLimits.map(days => ({ days, severity: Object.fromEntries(severityOrder.map(level => [level, 0])) })), { days: '30+', severity: Object.fromEntries(severityOrder.map(level => [level, 0])) }];
   const binMap = new Map(bins.map(bin => [bin.week, bin]));
   const labelsByReport = reports.map(report => suggestLabels(parseReportFields(report)));
   reports.forEach((report, index) => {
@@ -173,13 +179,21 @@ export function createTrendReport(reports, { now = new Date(), weeks = 8 } = {})
   if (previous > 0 && latest.opened >= Math.ceil(previous * 1.5) && latest.opened > previous) regressions.push({ metric: 'opened', previousWeeklyAverage: Number(previous.toFixed(2)), latest: latest.opened, ratio: Number((latest.opened / previous).toFixed(2)) });
   if (latest.blockers > 0 && bins.slice(0, -1).every(bin => bin.blockers === 0)) regressions.push({ metric: 'new_blockers', previousWeeklyAverage: 0, latest: latest.blockers, ratio: null });
   const openNow = reports.filter(report => !isClosed(report) && Number.isFinite(reportTime(report)) && reportTime(report) <= at);
-  return { weeks: bins, totals: { opened: bins.reduce((s, b) => s + b.opened, 0), closed: bins.reduce((s, b) => s + b.closed, 0), openNow: openNow.length, blockers: openNow.reduce((s, report, i) => s + (suggestLabels(parseReportFields(report)).includes('blocker') ? 1 : 0), 0) }, regressions };
+  for (const report of openNow) {
+    const ageDays = Math.floor((at - reportTime(report)) / 86400000);
+    const bucketIndex = ageLimits.findIndex((limit, index) => ageDays >= (index ? ageLimits[index - 1] : 0) && ageDays < limit);
+    const bucket = ageSeverity[bucketIndex < 0 ? ageSeverity.length - 1 : bucketIndex];
+    const rawSeverity = String(report.severity ?? report.priority ?? '').trim().toLocaleLowerCase();
+    const severity = /^(critical|blocker|p0|sev(?:erity)?\s*1|highest)$/u.test(rawSeverity) ? 'critical' : /^(high|p1|sev(?:erity)?\s*2)$/u.test(rawSeverity) ? 'high' : /^(medium|normal|p2|sev(?:erity)?\s*3)$/u.test(rawSeverity) ? 'medium' : /^(low|p3|sev(?:erity)?\s*4)$/u.test(rawSeverity) ? 'low' : 'unspecified';
+    bucket.severity[severity]++;
+  }
+  return { weeks: bins, ageSeverity, totals: { opened: bins.reduce((s, b) => s + b.opened, 0), closed: bins.reduce((s, b) => s + b.closed, 0), openNow: openNow.length, blockers: openNow.reduce((s, report) => s + (suggestLabels(parseReportFields(report)).includes('blocker') ? 1 : 0), 0) }, regressions };
 }
 function csvCell(value) { return `"${String(value ?? '').replace(/"/gu, '""')}"`; }
 export function formatTrendReport(trend, format = 'markdown') {
   if (!['markdown', 'csv'].includes(format)) throw new TypeError('format must be markdown or csv.');
-  if (format === 'csv') return [['week', 'opened', 'closed', 'blockers', 'mobile'], ...trend.weeks.map(({ week, opened, closed, blockers, mobile }) => [week, opened, closed, blockers, mobile])].map(row => row.map(csvCell).join(',')).join('\n');
-  const lines = ['### Bug report trends', '', '| Week starting | Opened | Closed | Blockers | Mobile |', '| --- | ---: | ---: | ---: | ---: |', ...trend.weeks.map(bin => `| ${bin.week} | ${bin.opened} | ${bin.closed} | ${bin.blockers} | ${bin.mobile} |`), '', `- **Totals:** ${trend.totals.opened} opened, ${trend.totals.closed} closed; ${trend.totals.openNow} currently open (${trend.totals.blockers} blockers).`, `- **Regression signals:** ${trend.regressions.length ? trend.regressions.map(item => item.metric === 'opened' ? `opened reports rose to ${item.latest} from a prior weekly average of ${item.previousWeeklyAverage}` : `${item.latest} new blocker(s) appeared`).join('; ') : 'none'}`];
+  if (format === 'csv') return [['week', 'opened', 'closed', 'blockers', 'mobile', 'age_days', 'critical', 'high', 'medium', 'low', 'unspecified'], ...trend.weeks.map(({ week, opened, closed, blockers, mobile }) => [week, opened, closed, blockers, mobile, '', '', '', '', '', '']), ...trend.ageSeverity.map(bucket => ['', '', '', '', '', bucket.days, bucket.severity.critical, bucket.severity.high, bucket.severity.medium, bucket.severity.low, bucket.severity.unspecified])].map(row => row.map(csvCell).join(',')).join('\n');
+  const lines = ['### Bug report trends', '', '| Week starting | Opened | Closed | Blockers | Mobile |', '| --- | ---: | ---: | ---: | ---: |', ...trend.weeks.map(bin => `| ${bin.week} | ${bin.opened} | ${bin.closed} | ${bin.blockers} | ${bin.mobile} |`), '', '#### Open reports by age and severity', '', '| Age (days) | Critical | High | Medium | Low | Unspecified |', '| --- | ---: | ---: | ---: | ---: | ---: |', ...trend.ageSeverity.map(bucket => `| ${bucket.days} | ${bucket.severity.critical} | ${bucket.severity.high} | ${bucket.severity.medium} | ${bucket.severity.low} | ${bucket.severity.unspecified} |`), '', `- **Totals:** ${trend.totals.opened} opened, ${trend.totals.closed} closed; ${trend.totals.openNow} currently open (${trend.totals.blockers} blockers).`, `- **Regression signals:** ${trend.regressions.length ? trend.regressions.map(item => item.metric === 'opened' ? `opened reports rose to ${item.latest} from a prior weekly average of ${item.previousWeeklyAverage}` : `${item.latest} new blocker(s) appeared`).join('; ') : 'none'}`];
   return lines.join('\n');
 }
 const CLOSED_STATES = /^(closed|resolved|done|complete|completed)$/iu;

@@ -182,6 +182,28 @@ test('trend report bins by UTC week and flags volume and new blocker regressions
   assert.equal(result.totals.openNow, 6);
   assert.deepEqual(result.regressions.map(item => item.metric), ['opened', 'new_blockers']);
 });
+test('trend report groups currently open reports by age and normalized severity', () => {
+  const result = createTrendReport([
+    { title: 'fresh', createdAt: '2026-12-31T12:00:00Z', severity: 'P0' },
+    { title: 'week old', createdAt: '2026-12-25T00:00:00Z', priority: 'High' },
+    { title: 'month old', createdAt: '2026-11-30T00:00:00Z', severity: 'low' },
+    { title: 'unknown', createdAt: '2026-12-31T00:00:00Z', severity: 'urgent' },
+    { title: 'closed excluded', createdAt: '2026-12-01T00:00:00Z', severity: 'critical', status: 'closed' },
+  ], { now: '2027-01-01T00:00:00Z', weeks: 2 });
+  assert.deepEqual(result.ageSeverity, [
+    { days: 1, severity: { critical: 1, high: 0, medium: 0, low: 0, unspecified: 0 } },
+    { days: 7, severity: { critical: 0, high: 0, medium: 0, low: 0, unspecified: 1 } },
+    { days: 30, severity: { critical: 0, high: 1, medium: 0, low: 0, unspecified: 0 } },
+    { days: '30+', severity: { critical: 0, high: 0, medium: 0, low: 1, unspecified: 0 } },
+  ]);
+  assert.match(formatTrendReport(result), /Open reports by age and severity/);
+  assert.match(formatTrendReport(result, 'csv'), /age_days/);
+});
+test('trend analysis rejects malformed reports and invalid dates', () => {
+  assert.throws(() => createTrendReport([null]), /Report at index 0 must be an object/);
+  assert.throws(() => createTrendReport([[]]), /Report at index 0 must be an object/);
+  assert.throws(() => createTrendReport([], { now: 'not-a-date' }), /now must be a valid date/);
+});
 test('trend formatters produce Markdown and escaped CSV, including empty windows', () => {
   const trend = createTrendReport([{ title: 'A, "quoted" issue', createdAt: '2026-12-31T00:00:00Z', status: 'closed' }], { now: '2027-01-01T00:00:00Z', weeks: 2 });
   const md = formatTrendReport(trend);
@@ -189,7 +211,7 @@ test('trend formatters produce Markdown and escaped CSV, including empty windows
   assert.match(md, /1 opened, 1 closed; 0 currently open/);
   const csv = formatTrendReport(trend, 'csv');
   assert.match(csv, /^"week","opened","closed","blockers","mobile"/);
-  assert.equal(csv.split('\n').length, 3);
+  assert.equal(csv.split('\n').length, 7);
   assert.throws(() => formatTrendReport(trend, 'text'), TypeError);
   assert.equal(createTrendReport([], { now: '2027-01-01T00:00:00Z', weeks: 2 }).totals.openNow, 0);
 });
