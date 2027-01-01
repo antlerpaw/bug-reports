@@ -125,11 +125,58 @@ export function createBatchReport(reports, options = {}) {
   });
   return { reportCount: reports.length, duplicates, age: createAgeReport(reports, options), reports: details };
 }
+function reportTime(report) { return new Date(report.createdAt ?? report.created ?? report.openedAt).getTime(); }
+function isClosed(report) { return /^(closed|resolved|done|complete|completed)$/iu.test(String(report.status || 'open')); }
+function weekStart(time) {
+  const date = new Date(time);
+  date.setUTCHours(0, 0, 0, 0);
+  date.setUTCDate(date.getUTCDate() - ((date.getUTCDay() + 6) % 7));
+  return date.toISOString().slice(0, 10);
+}
+export function createTrendReport(reports, { now = new Date(), weeks = 8 } = {}) {
+  if (!Array.isArray(reports)) throw new TypeError('Reports must be an array.');
+  const at = now instanceof Date ? now.getTime() : new Date(now).getTime();
+  if (!Number.isFinite(at)) throw new TypeError('now must be a valid date.');
+  if (!Number.isInteger(weeks) || weeks < 2 || weeks > 104) throw new RangeError('weeks must be an integer from 2 to 104.');
+  const currentStart = weekStart(at);
+  const start = new Date(`${currentStart}T00:00:00Z`);
+  start.setUTCDate(start.getUTCDate() - (weeks - 1) * 7);
+  const bins = Array.from({ length: weeks }, (_, i) => {
+    const date = new Date(start); date.setUTCDate(date.getUTCDate() + i * 7);
+    return { week: date.toISOString().slice(0, 10), opened: 0, closed: 0, blockers: 0, mobile: 0 };
+  });
+  const binMap = new Map(bins.map(bin => [bin.week, bin]));
+  const labelsByReport = reports.map(report => suggestLabels(parseReportFields(report)));
+  reports.forEach((report, index) => {
+    const time = reportTime(report);
+    if (!Number.isFinite(time) || time > at) return;
+    const bin = binMap.get(weekStart(time));
+    if (!bin) return;
+    bin.opened++;
+    if (isClosed(report)) bin.closed++;
+    if (labelsByReport[index].includes('blocker')) bin.blockers++;
+    if (labelsByReport[index].includes('mobile')) bin.mobile++;
+  });
+  const previous = bins.slice(0, -1).reduce((sum, bin) => sum + bin.opened, 0) / (weeks - 1);
+  const latest = bins.at(-1);
+  const regressions = [];
+  if (previous > 0 && latest.opened >= Math.ceil(previous * 1.5) && latest.opened > previous) regressions.push({ metric: 'opened', previousWeeklyAverage: Number(previous.toFixed(2)), latest: latest.opened, ratio: Number((latest.opened / previous).toFixed(2)) });
+  if (latest.blockers > 0 && bins.slice(0, -1).every(bin => bin.blockers === 0)) regressions.push({ metric: 'new_blockers', previousWeeklyAverage: 0, latest: latest.blockers, ratio: null });
+  const openNow = reports.filter(report => !isClosed(report) && Number.isFinite(reportTime(report)) && reportTime(report) <= at);
+  return { weeks: bins, totals: { opened: bins.reduce((s, b) => s + b.opened, 0), closed: bins.reduce((s, b) => s + b.closed, 0), openNow: openNow.length, blockers: openNow.reduce((s, report, i) => s + (suggestLabels(parseReportFields(report)).includes('blocker') ? 1 : 0), 0) }, regressions };
+}
+function csvCell(value) { return `"${String(value ?? '').replace(/"/gu, '""')}"`; }
+export function formatTrendReport(trend, format = 'markdown') {
+  if (!['markdown', 'csv'].includes(format)) throw new TypeError('format must be markdown or csv.');
+  if (format === 'csv') return [['week', 'opened', 'closed', 'blockers', 'mobile'], ...trend.weeks.map(({ week, opened, closed, blockers, mobile }) => [week, opened, closed, blockers, mobile])].map(row => row.map(csvCell).join(',')).join('\n');
+  const lines = ['### Bug report trends', '', '| Week starting | Opened | Closed | Blockers | Mobile |', '| --- | ---: | ---: | ---: | ---: |', ...trend.weeks.map(bin => `| ${bin.week} | ${bin.opened} | ${bin.closed} | ${bin.blockers} | ${bin.mobile} |`), '', `- **Totals:** ${trend.totals.opened} opened, ${trend.totals.closed} closed; ${trend.totals.openNow} currently open (${trend.totals.blockers} blockers).`, `- **Regression signals:** ${trend.regressions.length ? trend.regressions.map(item => item.metric === 'opened' ? `opened reports rose to ${item.latest} from a prior weekly average of ${item.previousWeeklyAverage}` : `${item.latest} new blocker(s) appeared`).join('; ') : 'none'}`];
+  return lines.join('\n');
+}
 function parseReportFields(report) {
   return { game: report.game || '', mode: report.mode || '', device: report.device || '', browser: report.browser || '', steps: report.steps || '', expected: report.expected || '', screenshot: report.screenshot ?? null };
 }
 export function usage() {
-  return `Usage: node tools/triage.mjs [--help] <report-file>\n       node tools/triage.mjs --batch [--format text|json] <reports.json>\n\nParse one Markdown or plain-text bug report, or analyze an array of JSON reports for duplicates and age/SLA buckets.\nUse '-' to read from stdin. Batch reports use title, createdAt, status, game, mode, device, browser, steps, expected and screenshot fields. Exit codes: 0 complete report, 1 incomplete report, 2 invalid arguments or unreadable input.`;
+  return `Usage: node tools/triage.mjs [--help] <report-file>\n       node tools/triage.mjs --batch [--format text|json] <reports.json>\n       node tools/triage.mjs --trends [--format markdown|csv|json] [--weeks N] <reports.json>\n\nParse one Markdown or plain-text bug report, analyze duplicates and age buckets, or export weekly triage trends with regression signals.\nUse '-' to read from stdin. Batch reports use title, createdAt, status, game, mode, device, browser, steps, expected and screenshot fields. Exit codes: 0 complete report, 1 incomplete report, 2 invalid arguments or unreadable input.`;
 }
 export async function runCli(args, io = { stdout: process.stdout, stderr: process.stderr, readFile }) {
   if (args.includes('--help') || args.includes('-h')) {
@@ -149,6 +196,23 @@ export async function runCli(args, io = { stdout: process.stdout, stderr: proces
       if (!Array.isArray(reports)) throw new TypeError('JSON input must be an array of reports.');
       io.stdout.write(format === 'json' ? `${JSON.stringify(createBatchReport(reports), null, 2)}\n` : `${createBatchSummary(reports)}\n`); return 0;
     } catch (error) { io.stderr.write(`Error: cannot analyze reports: ${error.message}\n`); return 2; }
+  }
+  if (args[0] === '--trends') {
+    let format = 'markdown', weeks = 8, file, i = 1;
+    while (i < args.length) {
+      if (args[i] === '--format' && args[i + 1]) { format = args[i + 1]; i += 2; }
+      else if (args[i] === '--weeks' && args[i + 1]) { weeks = Number(args[i + 1]); i += 2; }
+      else if (!file) { file = args[i++]; }
+      else { i++; file = undefined; break; }
+    }
+    if (!file || !['markdown', 'csv', 'json'].includes(format) || !Number.isInteger(weeks) || weeks < 2 || weeks > 104) { io.stderr.write(`Error: invalid trends arguments.\n${usage()}\n`); return 2; }
+    try {
+      const content = file === '-' ? await new Promise((resolve, reject) => { let data = ''; process.stdin.setEncoding('utf8'); process.stdin.on('data', chunk => data += chunk); process.stdin.on('end', () => resolve(data)); process.stdin.on('error', reject); }) : await io.readFile(file, 'utf8');
+      const reports = JSON.parse(content);
+      if (!Array.isArray(reports)) throw new TypeError('JSON input must be an array of reports.');
+      const trend = createTrendReport(reports, { weeks });
+      io.stdout.write(`${format === 'json' ? JSON.stringify(trend, null, 2) : formatTrendReport(trend, format)}\n`); return 0;
+    } catch (error) { io.stderr.write(`Error: cannot create trends: ${error.message}\n`); return 2; }
   }
   if (args.length !== 1 || (args[0].startsWith('-') && args[0] !== '-')) {
     io.stderr.write(`Error: expected exactly one report file.\n${usage()}\n`); return 2;

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
-import { assessCompleteness, createSummary, detectMobileBlocker, parseReport, suggestLabels, LABELS, findDuplicateReports, createAgeReport, createBatchSummary } from '../tools/triage.mjs';
+import { assessCompleteness, createSummary, detectMobileBlocker, parseReport, suggestLabels, LABELS, findDuplicateReports, createAgeReport, createBatchSummary, createTrendReport, formatTrendReport } from '../tools/triage.mjs';
 
 const fixture = name => readFile(new URL(`./fixtures/${name}`, import.meta.url), 'utf8');
 const cli = (...args) => spawnSync(process.execPath, ['tools/triage.mjs', ...args], { encoding: 'utf8' });
@@ -146,4 +146,35 @@ test('batch JSON includes matching duplicate pair details', () => {
   const result = spawnSync(process.execPath, ['tools/triage.mjs', '--batch', '--format', 'json', '-'], { encoding: 'utf8', input: JSON.stringify(reports) });
   assert.equal(result.status, 0);
   assert.deepEqual(JSON.parse(result.stdout).duplicates, [{ first: 0, second: 1, similarity: 1 }]);
+});
+test('trend report bins by UTC week and flags volume and new blocker regressions', () => {
+  const reports = [
+    ...Array.from({ length: 2 }, (_, i) => ({ createdAt: `2026-12-${String(1 + i).padStart(2, '0')}T12:00:00Z`, title: 'Routine issue', steps: 'small defect' })),
+    ...Array.from({ length: 4 }, (_, i) => ({ createdAt: `2026-12-${String(28 + i).padStart(2, '0')}T12:00:00Z`, game: 'Puppygirl', device: 'Android phone', steps: 'Cannot start; blank screen', expected: 'Game starts' })),
+  ];
+  const result = createTrendReport(reports, { now: '2027-01-01T12:00:00Z', weeks: 5 });
+  assert.equal(result.weeks.length, 5);
+  assert.equal(result.weeks.at(-1).opened, 4);
+  assert.equal(result.weeks.at(-1).blockers, 4);
+  assert.equal(result.totals.openNow, 6);
+  assert.deepEqual(result.regressions.map(item => item.metric), ['opened', 'new_blockers']);
+});
+test('trend formatters produce Markdown and escaped CSV, including empty windows', () => {
+  const trend = createTrendReport([{ title: 'A, "quoted" issue', createdAt: '2026-12-31T00:00:00Z', status: 'closed' }], { now: '2027-01-01T00:00:00Z', weeks: 2 });
+  const md = formatTrendReport(trend);
+  assert.match(md, /\| Week starting \| Opened \| Closed/);
+  assert.match(md, /1 opened, 1 closed; 0 currently open/);
+  const csv = formatTrendReport(trend, 'csv');
+  assert.match(csv, /^"week","opened","closed","blockers","mobile"/);
+  assert.equal(csv.split('\n').length, 3);
+  assert.throws(() => formatTrendReport(trend, 'text'), TypeError);
+  assert.equal(createTrendReport([], { now: '2027-01-01T00:00:00Z', weeks: 2 }).totals.openNow, 0);
+});
+test('trend CLI exports CSV and rejects invalid week windows', () => {
+  const reports = [{ createdAt: '2026-12-31T00:00:00Z', title: 'issue' }];
+  const csv = spawnSync(process.execPath, ['tools/triage.mjs', '--trends', '--format', 'csv', '--weeks', '2', '-'], { encoding: 'utf8', input: JSON.stringify(reports) });
+  assert.equal(csv.status, 0);
+  assert.match(csv.stdout, /^"week","opened","closed"/);
+  const invalid = cli('--trends', '--weeks', '1', '-');
+  assert.equal(invalid.status, 2);
 });

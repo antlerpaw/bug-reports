@@ -69,8 +69,12 @@ Use Node.js 18 or newer:
 node tools/triage.mjs --help
 node tools/triage.mjs test/fixtures/mobile-blocker.md
 node tools/triage.mjs - < report.md
+node tools/triage.mjs --trends --format markdown reports.json
+node tools/triage.mjs --trends --format csv --weeks 12 - < reports.json
 npm test
 ```
+
+The trends command groups dated reports by UTC week and exports Markdown, CSV or JSON. It counts opened and closed reports, current open reports, blockers and mobile reports, and flags a 50%+ rise in weekly volume or blockers appearing after blocker-free weeks. Reports without dates are excluded from weekly counts; undated reports are also excluded from the current open count.
 
 The report can use English or Polish field names. Example:
 
