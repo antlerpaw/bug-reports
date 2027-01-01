@@ -84,6 +84,10 @@ function reportTokens(report) {
 }
 export function findDuplicateReports(reports, threshold = 0.65) {
   if (!Array.isArray(reports)) throw new TypeError('Reports must be an array.');
+  if (!Number.isFinite(threshold) || threshold < 0 || threshold > 1) throw new RangeError('threshold must be a number from 0 to 1.');
+  reports.forEach((report, index) => {
+    if (!report || typeof report !== 'object' || Array.isArray(report)) throw new TypeError(`Report at index ${index} must be an object.`);
+  });
   const indexed = reports.map((report, index) => ({ report, index, tokens: reportTokens(report) }));
   const duplicates = [];
   for (let left = 0; left < indexed.length; left++) for (let right = left + 1; right < indexed.length; right++) {
@@ -98,6 +102,12 @@ export function findDuplicateReports(reports, threshold = 0.65) {
 }
 export function createAgeReport(reports, { now = new Date(), buckets = [1, 7, 30] } = {}) {
   if (!Array.isArray(reports)) throw new TypeError('Reports must be an array.');
+  if (!Array.isArray(buckets) || !buckets.length || buckets.some((limit, index) => !Number.isInteger(limit) || limit <= 0 || (index > 0 && limit <= buckets[index - 1]))) {
+    throw new RangeError('buckets must be strictly increasing positive integers.');
+  }
+  reports.forEach((report, index) => {
+    if (!report || typeof report !== 'object' || Array.isArray(report)) throw new TypeError(`Report at index ${index} must be an object.`);
+  });
   const at = now instanceof Date ? now.getTime() : new Date(now).getTime();
   if (!Number.isFinite(at)) throw new TypeError('now must be a valid date.');
   const open = reports.map((report, index) => ({ report, index, time: new Date(report.createdAt ?? report.created ?? report.openedAt).getTime() }))

@@ -96,6 +96,29 @@ test('does not report unrelated reports as duplicates', () => {
   const reports = [{ title: 'Audio crackles', steps: 'Sound breaks in desktop menu' }, { title: 'Login button missing', steps: 'Cannot submit account form' }];
   assert.deepEqual(findDuplicateReports(reports), []);
 });
+test('batch analyzers reject malformed reports and invalid duplicate thresholds', () => {
+  for (const input of [null, 'report', []]) {
+    if (Array.isArray(input)) continue;
+    assert.throws(() => findDuplicateReports([input]), /Report at index 0 must be an object/);
+    assert.throws(() => createAgeReport([input]), /Report at index 0 must be an object/);
+  }
+  assert.throws(() => findDuplicateReports([], -0.1), /threshold must be a number from 0 to 1/);
+  assert.throws(() => findDuplicateReports([], 1.1), /threshold must be a number from 0 to 1/);
+  assert.throws(() => findDuplicateReports([], Number.NaN), /threshold must be a number from 0 to 1/);
+  assert.deepEqual(findDuplicateReports([{ title: 'same' }, { title: 'same' }], 1), [{ first: 0, second: 1, similarity: 1 }]);
+});
+test('age report validates increasing positive buckets and supports custom buckets', () => {
+  for (const buckets of [[], [0], [-1, 7], [7, 7], [30, 7], [1.5, 7], '7,30']) {
+    assert.throws(() => createAgeReport([], { buckets }), /buckets must be strictly increasing positive integers/);
+  }
+  const report = createAgeReport([
+    { title: 'today', createdAt: '2026-12-31T00:00:00Z' },
+    { title: 'three days', createdAt: '2026-12-28T00:00:00Z' },
+    { title: 'ten days', createdAt: '2026-12-21T00:00:00Z' },
+  ], { now: '2026-12-31T00:00:00Z', buckets: [2, 5] });
+  assert.deepEqual(report.buckets, [{ days: 2, count: 1 }, { days: 5, count: 1 }, { days: '5+', count: 1 }]);
+  assert.equal(report.oldest.title, 'ten days');
+});
 test('age report puts exact age boundaries in the next bucket and identifies oldest open', () => {
   const now = new Date('2026-12-31T00:00:00Z');
   const reports = [
