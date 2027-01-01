@@ -113,3 +113,37 @@ test('empty batch input produces zero counts and no oldest report', () => {
   assert.match(createBatchSummary([]), /Oldest open:\*\* none/);
   assert.deepEqual(findDuplicateReports([]), []);
 });
+test('batch JSON format emits parseable duplicate, age, label and blocker details', () => {
+  const reports = [
+    { title: 'Puppygirl mobile start', createdAt: '2026-12-29T00:00:00Z', game: 'Puppygirl', device: 'Android phone', steps: 'Open game; blank screen, cannot start', expected: 'Game starts', mode: 'arcade', browser: 'Chrome', screenshot: true },
+    { title: 'Puppygirl mobile start', createdAt: '2026-12-30T00:00:00Z', game: 'Puppygirl', device: 'Android phone', steps: 'Open game; blank screen, cannot start', expected: 'Game starts', mode: 'arcade', browser: 'Chrome', screenshot: true },
+  ];
+  const actual = spawnSync(process.execPath, ['tools/triage.mjs', '--batch', '--format', 'json', '-'], { encoding: 'utf8', input: JSON.stringify(reports) });
+  assert.equal(actual.status, 0);
+  const json = JSON.parse(actual.stdout);
+  assert.equal(json.reportCount, 2);
+  assert.equal(json.duplicates.length, 1);
+  assert.equal(json.age.openCount, 2);
+  assert.deepEqual(json.reports[0].labels, ['puppygirl', 'mobile', 'blocker', 'triage']);
+  assert.equal(json.reports[0].blocker, true);
+});
+test('batch JSON format emits empty report arrays and zero age counts', () => {
+  const result = spawnSync(process.execPath, ['tools/triage.mjs', '--batch', '--format', 'json', '-'], { encoding: 'utf8', input: '[]' });
+  assert.equal(result.status, 0);
+  const json = JSON.parse(result.stdout);
+  assert.equal(json.reportCount, 0);
+  assert.deepEqual(json.duplicates, []);
+  assert.equal(json.age.openCount, 0);
+  assert.deepEqual(json.reports, []);
+});
+test('batch CLI rejects an unknown format in Polish with status 2', () => {
+  const result = cli('--batch', '--format', 'yaml', '-');
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /nieznany format raportu: yaml/);
+});
+test('batch JSON includes matching duplicate pair details', () => {
+  const reports = [{ title: 'Audio crackles', steps: 'Sound breaks in desktop menu' }, { title: 'Audio crackles', steps: 'Sound breaks in desktop menu' }];
+  const result = spawnSync(process.execPath, ['tools/triage.mjs', '--batch', '--format', 'json', '-'], { encoding: 'utf8', input: JSON.stringify(reports) });
+  assert.equal(result.status, 0);
+  assert.deepEqual(JSON.parse(result.stdout).duplicates, [{ first: 0, second: 1, similarity: 1 }]);
+});

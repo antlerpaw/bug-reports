@@ -116,8 +116,20 @@ export function createBatchSummary(reports, options = {}) {
   lines.push(`- **Open reports with dates:** ${age.openCount}`, `- **Age buckets:** ${age.buckets.map(bucket => `${bucket.days} days: ${bucket.count}`).join(', ')}`, `- **Oldest open:** ${age.oldest ? `${age.oldest.title || `Report ${age.oldest.index + 1}`} (${age.oldest.ageDays} days)` : 'none'}`);
   return lines.join('\n');
 }
+export function createBatchReport(reports, options = {}) {
+  const duplicates = findDuplicateReports(reports, options.threshold);
+  const details = reports.map((report, index) => {
+    const fields = parseReportFields(report);
+    const completeness = assessCompleteness(fields);
+    return { index, title: report.title || report.game || '', labels: suggestLabels(fields), blocker: detectMobileBlocker(fields), completeness };
+  });
+  return { reportCount: reports.length, duplicates, age: createAgeReport(reports, options), reports: details };
+}
+function parseReportFields(report) {
+  return { game: report.game || '', mode: report.mode || '', device: report.device || '', browser: report.browser || '', steps: report.steps || '', expected: report.expected || '', screenshot: report.screenshot ?? null };
+}
 export function usage() {
-  return `Usage: node tools/triage.mjs [--help] <report-file>\n       node tools/triage.mjs --batch <reports.json>\n\nParse one Markdown or plain-text bug report, or analyze an array of JSON reports for duplicates and age/SLA buckets.\nUse '-' to read from stdin. Batch reports use title, createdAt, status, game, steps and expected fields. Exit codes: 0 complete report, 1 incomplete report, 2 invalid arguments or unreadable input.`;
+  return `Usage: node tools/triage.mjs [--help] <report-file>\n       node tools/triage.mjs --batch [--format text|json] <reports.json>\n\nParse one Markdown or plain-text bug report, or analyze an array of JSON reports for duplicates and age/SLA buckets.\nUse '-' to read from stdin. Batch reports use title, createdAt, status, game, mode, device, browser, steps, expected and screenshot fields. Exit codes: 0 complete report, 1 incomplete report, 2 invalid arguments or unreadable input.`;
 }
 export async function runCli(args, io = { stdout: process.stdout, stderr: process.stderr, readFile }) {
   if (args.includes('--help') || args.includes('-h')) {
@@ -125,12 +137,17 @@ export async function runCli(args, io = { stdout: process.stdout, stderr: proces
     io.stdout.write(`${usage()}\n`); return 0;
   }
   if (args[0] === '--batch') {
-    if (args.length !== 2) { io.stderr.write(`Error: --batch expects one JSON file.\n${usage()}\n`); return 2; }
+    let format = 'text';
+    let file;
+    if (args.length === 2) file = args[1];
+    else if (args.length === 4 && args[1] === '--format') { format = args[2]; file = args[3]; }
+    else { io.stderr.write(`Error: --batch expects one JSON file.\n${usage()}\n`); return 2; }
+    if (!['text', 'json'].includes(format)) { io.stderr.write(`Error: nieznany format raportu: ${format}. Dozwolone formaty: text, json.\n`); return 2; }
     try {
-      const content = args[1] === '-' ? await new Promise((resolve, reject) => { let data = ''; process.stdin.setEncoding('utf8'); process.stdin.on('data', chunk => data += chunk); process.stdin.on('end', () => resolve(data)); process.stdin.on('error', reject); }) : await io.readFile(args[1], 'utf8');
+      const content = file === '-' ? await new Promise((resolve, reject) => { let data = ''; process.stdin.setEncoding('utf8'); process.stdin.on('data', chunk => data += chunk); process.stdin.on('end', () => resolve(data)); process.stdin.on('error', reject); }) : await io.readFile(file, 'utf8');
       const reports = JSON.parse(content);
       if (!Array.isArray(reports)) throw new TypeError('JSON input must be an array of reports.');
-      io.stdout.write(`${createBatchSummary(reports)}\n`); return 0;
+      io.stdout.write(format === 'json' ? `${JSON.stringify(createBatchReport(reports), null, 2)}\n` : `${createBatchSummary(reports)}\n`); return 0;
     } catch (error) { io.stderr.write(`Error: cannot analyze reports: ${error.message}\n`); return 2; }
   }
   if (args.length !== 1 || (args[0].startsWith('-') && args[0] !== '-')) {
