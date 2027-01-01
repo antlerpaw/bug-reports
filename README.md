@@ -93,3 +93,5 @@ Screenshot: no
 ```
 
 Exit status is `0` for a complete report, `1` when fields are missing, and `2` for invalid arguments or unreadable input. A mobile blocker is suggested when a phone or tablet report says the game cannot start, load or render. Fixture reports are fictional and contain no personal data.
+
+The SLA command evaluates resolution time against default targets of 4h (critical), 24h (high), 72h (medium and unspecified) and 168h (low). It recognizes `createdAt`/`created`/`openedAt`, `closedAt`/`resolvedAt`/`completedAt`, and `firstResponseAt`/`respondedAt`. A report without a usable opening date is excluded. Open reports are measured through the selected current time; resolved reports use their recorded resolution time. Response compliance is reported only when a valid first response timestamp is present. Export Markdown, CSV or JSON with `node tools/triage.mjs --sla --format json reports.json` (or use `-` for stdin).

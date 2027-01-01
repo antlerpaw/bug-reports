@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
-import { assessCompleteness, createSummary, detectMobileBlocker, parseReport, suggestLabels, LABELS, findDuplicateReports, createAgeReport, createBatchSummary, createTrendReport, formatTrendReport, compareSnapshots, formatSnapshotDiff } from '../tools/triage.mjs';
+import { assessCompleteness, createSummary, detectMobileBlocker, parseReport, suggestLabels, LABELS, findDuplicateReports, createAgeReport, createBatchSummary, createTrendReport, formatTrendReport, createSlaReport, formatSlaReport, compareSnapshots, formatSnapshotDiff } from '../tools/triage.mjs';
 
 const fixture = name => readFile(new URL(`./fixtures/${name}`, import.meta.url), 'utf8');
 const cli = (...args) => spawnSync(process.execPath, ['tools/triage.mjs', ...args], { encoding: 'utf8' });
@@ -257,4 +257,41 @@ test('snapshot diff formats Polish Markdown and JSON and CLI reads two files', (
   const cliResult = spawnSync(process.execPath, ['tools/triage.mjs', '--compare', '-', '-', '--format', 'json'], { encoding: 'utf8', input: JSON.stringify([{ id: 'one' }]) });
   assert.equal(cliResult.status, 0);
   assert.equal(JSON.parse(cliResult.stdout).changes.added.length, 0);
+});
+test('SLA report evaluates resolution and first response against severity targets', () => {
+  const result = createSlaReport([
+    { id: 'critical-open', createdAt: '2026-12-31T00:00:00Z', severity: 'P0', firstResponseAt: '2026-12-31T03:00:00Z' },
+    { id: 'high-resolved', createdAt: '2026-12-29T00:00:00Z', closedAt: '2026-12-30T00:00:00Z', status: 'closed', priority: 'high', firstResponseAt: '2026-12-29T25:00:00Z' },
+    { id: 'missing-date', title: 'No intake timestamp' },
+  ], { now: '2027-01-01T00:00:00Z' });
+  assert.equal(result.totals.evaluated, 2);
+  assert.equal(result.totals.excluded, 1);
+  assert.equal(result.totals.resolutionBreaches, 1);
+  assert.equal(result.totals.responseMeasured, 1);
+  assert.equal(result.totals.responseBreaches, 0);
+  assert.equal(result.reports[0].resolutionBreached, true);
+  assert.equal(result.reports[1].elapsedHours, 24);
+  assert.equal(result.bySeverity.high.compliancePercent, 100);
+  assert.match(formatSlaReport(result), /Resolution breaches/);
+  assert.match(formatSlaReport(result, 'csv'), /^"id","status","severity"/);
+  assert.throws(() => formatSlaReport(result, 'text'), TypeError);
+});
+test('SLA validates dates, targets and batch rows and handles empty input', () => {
+  assert.throws(() => createSlaReport([null]), /Report at index 0 must be an object/);
+  assert.throws(() => createSlaReport([], { now: 'bad date' }), /now must be a valid date/);
+  assert.throws(() => createSlaReport([], { targets: { critical: 0 } }), /SLA target for critical must be a positive number/);
+  assert.throws(() => createSlaReport([], { targets: null }), /targets must be an object/);
+  const empty = createSlaReport([], { now: '2027-01-01T00:00:00Z' });
+  assert.equal(empty.totals.compliancePercent, null);
+  assert.equal(empty.totals.evaluated, 0);
+});
+test('SLA CLI exports JSON and rejects malformed arguments', () => {
+  const reports = [{ id: 'late', createdAt: '2026-12-20T00:00:00Z', severity: 'critical' }];
+  const result = spawnSync(process.execPath, ['tools/triage.mjs', '--sla', '--format', 'json', '-'], { encoding: 'utf8', input: JSON.stringify(reports) });
+  assert.equal(result.status, 0);
+  assert.equal(JSON.parse(result.stdout).totals.resolutionBreaches, 1);
+  const invalid = cli('--sla', '--format', 'yaml', '-');
+  assert.equal(invalid.status, 2);
+  const nonArray = spawnSync(process.execPath, ['tools/triage.mjs', '--sla', '-'], { encoding: 'utf8', input: '{}' });
+  assert.equal(nonArray.status, 2);
 });

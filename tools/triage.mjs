@@ -196,6 +196,55 @@ export function formatTrendReport(trend, format = 'markdown') {
   const lines = ['### Bug report trends', '', '| Week starting | Opened | Closed | Blockers | Mobile |', '| --- | ---: | ---: | ---: | ---: |', ...trend.weeks.map(bin => `| ${bin.week} | ${bin.opened} | ${bin.closed} | ${bin.blockers} | ${bin.mobile} |`), '', '#### Open reports by age and severity', '', '| Age (days) | Critical | High | Medium | Low | Unspecified |', '| --- | ---: | ---: | ---: | ---: | ---: |', ...trend.ageSeverity.map(bucket => `| ${bucket.days} | ${bucket.severity.critical} | ${bucket.severity.high} | ${bucket.severity.medium} | ${bucket.severity.low} | ${bucket.severity.unspecified} |`), '', `- **Totals:** ${trend.totals.opened} opened, ${trend.totals.closed} closed; ${trend.totals.openNow} currently open (${trend.totals.blockers} blockers).`, `- **Regression signals:** ${trend.regressions.length ? trend.regressions.map(item => item.metric === 'opened' ? `opened reports rose to ${item.latest} from a prior weekly average of ${item.previousWeeklyAverage}` : `${item.latest} new blocker(s) appeared`).join('; ') : 'none'}`];
   return lines.join('\n');
 }
+const SLA_LEVELS = ['critical', 'high', 'medium', 'low', 'unspecified'];
+function normalizedSeverity(report) {
+  const value = String(report.severity ?? report.priority ?? '').trim().toLocaleLowerCase();
+  return /^(critical|blocker|p0|sev(?:erity)?\s*1|highest)$/u.test(value) ? 'critical'
+    : /^(high|p1|sev(?:erity)?\s*2)$/u.test(value) ? 'high'
+      : /^(medium|normal|p2|sev(?:erity)?\s*3)$/u.test(value) ? 'medium'
+        : /^(low|p3|sev(?:erity)?\s*4)$/u.test(value) ? 'low' : 'unspecified';
+}
+export function createSlaReport(reports, { now = new Date(), targets = { critical: 4, high: 24, medium: 72, low: 168, unspecified: 72 } } = {}) {
+  if (!Array.isArray(reports)) throw new TypeError('Reports must be an array.');
+  reports.forEach((report, index) => {
+    if (!report || typeof report !== 'object' || Array.isArray(report)) throw new TypeError(`Report at index ${index} must be an object.`);
+  });
+  const at = now instanceof Date ? now.getTime() : new Date(now).getTime();
+  if (!Number.isFinite(at)) throw new TypeError('now must be a valid date.');
+  if (!targets || typeof targets !== 'object' || Array.isArray(targets)) throw new TypeError('targets must be an object of positive hour limits.');
+  const normalizedTargets = Object.fromEntries(SLA_LEVELS.map(level => [level, targets[level] ?? targets.default]));
+  for (const [level, hours] of Object.entries(normalizedTargets)) if (!Number.isFinite(hours) || hours <= 0) throw new RangeError(`SLA target for ${level} must be a positive number of hours.`);
+  const evaluated = reports.map((report, index) => {
+    const openedAt = new Date(report.createdAt ?? report.created ?? report.openedAt).getTime();
+    const resolvedAt = new Date(report.closedAt ?? report.resolvedAt ?? report.completedAt).getTime();
+    const isClosed = /^(closed|resolved|done|complete|completed)$/iu.test(String(report.status || 'open'));
+    const validResolvedAt = isClosed && Number.isFinite(resolvedAt) && resolvedAt >= openedAt && resolvedAt <= at;
+    const endAt = validResolvedAt ? resolvedAt : at;
+    const severity = normalizedSeverity(report);
+    const targetHours = normalizedTargets[severity];
+    const elapsedHours = Number.isFinite(openedAt) && openedAt <= at ? Math.max(0, (endAt - openedAt) / 3600000) : null;
+    const responseAt = new Date(report.firstResponseAt ?? report.respondedAt).getTime();
+    const responseHours = Number.isFinite(openedAt) && Number.isFinite(responseAt) && responseAt >= openedAt && responseAt <= endAt ? (responseAt - openedAt) / 3600000 : null;
+    return { index, id: report.id ?? report.number ?? report.url ?? report.title ?? `report-${index + 1}`, title: report.title || '', status: isClosed ? 'closed' : 'open', severity, targetHours, elapsedHours: elapsedHours === null ? null : Number(elapsedHours.toFixed(2)), resolutionBreached: elapsedHours !== null && elapsedHours > targetHours, responseHours: responseHours === null ? null : Number(responseHours.toFixed(2)), responseBreached: responseHours !== null && responseHours > targetHours };
+  });
+  const bySeverity = Object.fromEntries(SLA_LEVELS.map(level => {
+    const rows = evaluated.filter(row => row.severity === level && row.elapsedHours !== null);
+    const breaches = rows.filter(row => row.resolutionBreached).length;
+    return [level, { targetHours: normalizedTargets[level], evaluated: rows.length, breaches, compliancePercent: rows.length ? Number(((rows.length - breaches) / rows.length * 100).toFixed(1)) : null }];
+  }));
+  const valid = evaluated.filter(row => row.elapsedHours !== null);
+  const breached = valid.filter(row => row.resolutionBreached);
+  return { asOf: new Date(at).toISOString(), targets: normalizedTargets, totals: { reports: reports.length, evaluated: valid.length, excluded: reports.length - valid.length, open: valid.filter(row => row.status === 'open').length, resolved: valid.filter(row => row.status === 'closed').length, resolutionBreaches: breached.length, compliancePercent: valid.length ? Number(((valid.length - breached.length) / valid.length * 100).toFixed(1)) : null, responseMeasured: valid.filter(row => row.responseHours !== null).length, responseBreaches: evaluated.filter(row => row.responseBreached).length }, bySeverity, breaches: breached.sort((a, b) => b.elapsedHours - a.elapsedHours), reports: evaluated };
+}
+export function formatSlaReport(sla, format = 'markdown') {
+  if (!['markdown', 'csv'].includes(format)) throw new TypeError('format must be markdown or csv.');
+  if (format === 'csv') return [['id', 'status', 'severity', 'target_hours', 'elapsed_hours', 'resolution_breached', 'response_hours', 'response_breached'], ...sla.reports.map(row => [row.id, row.status, row.severity, row.targetHours, row.elapsedHours, row.resolutionBreached, row.responseHours, row.responseBreached])].map(row => row.map(csvCell).join(',')).join('\n');
+  const lines = ['### Bug report SLA', '', `As of ${sla.asOf}`, '', '| Severity | Target (hours) | Evaluated | Breaches | Compliance |', '| --- | ---: | ---: | ---: | ---: |'];
+  for (const [severity, row] of Object.entries(sla.bySeverity)) lines.push(`| ${severity} | ${row.targetHours} | ${row.evaluated} | ${row.breaches} | ${row.compliancePercent === null ? 'n/a' : `${row.compliancePercent}%`} |`);
+  lines.push('', `- **Resolution SLA:** ${sla.totals.resolutionBreaches} breaches / ${sla.totals.evaluated} evaluated; ${sla.totals.compliancePercent === null ? 'n/a' : `${sla.totals.compliancePercent}%`} compliant.`, `- **Response SLA:** ${sla.totals.responseBreaches} breaches / ${sla.totals.responseMeasured} measured.`, `- **Open / resolved:** ${sla.totals.open} / ${sla.totals.resolved}`, `- **Excluded:** ${sla.totals.excluded} reports without a usable opening date.`);
+  if (sla.breaches.length) { lines.push('', '#### Resolution breaches', ''); for (const row of sla.breaches) lines.push(`- ${row.id}: ${row.elapsedHours}h against ${row.targetHours}h (${row.severity})`); }
+  return lines.join('\n');
+}
 const CLOSED_STATES = /^(closed|resolved|done|complete|completed)$/iu;
 function snapshotKey(report, index, keyField = 'id') {
   const value = report?.[keyField] ?? report?.id ?? report?.number ?? report?.url ?? report?.title;
@@ -250,7 +299,7 @@ function parseReportFields(report) {
   return { game: report.game || '', mode: report.mode || '', device: report.device || '', browser: report.browser || '', steps: report.steps || '', expected: report.expected || '', screenshot: report.screenshot ?? null };
 }
 export function usage() {
-  return `Usage: node tools/triage.mjs [--help] <report-file>\n       node tools/triage.mjs --batch [--format text|json] <reports.json>\n       node tools/triage.mjs --trends [--format markdown|csv|json] [--weeks N] <reports.json>\n       node tools/triage.mjs --compare <previous.json> <current.json> [--format markdown|json] [--key FIELD]\n\nParse one Markdown or plain-text bug report, analyze batches, compare two report snapshots, or export weekly trends. Use '-' to read from stdin. Snapshot identities use FIELD, id, number, url, or title. Exit codes: 0 success, 1 incomplete single report, 2 invalid arguments or unreadable input.`;
+  return `Usage: node tools/triage.mjs [--help] <report-file>\n       node tools/triage.mjs --batch [--format text|json] <reports.json>\n       node tools/triage.mjs --trends [--format markdown|csv|json] [--weeks N] <reports.json>\n       node tools/triage.mjs --sla [--format markdown|csv|json] <reports.json>\n       node tools/triage.mjs --compare <previous.json> <current.json> [--format markdown|json] [--key FIELD]\n\nParse one Markdown or plain-text bug report, analyze batches, compare snapshots, export weekly trends or calculate SLA compliance. Use '-' to read from stdin. Snapshot identities use FIELD, id, number, url, or title. Exit codes: 0 success, 1 incomplete single report, 2 invalid arguments or unreadable input.`;
 }
 export async function runCli(args, io = { stdout: process.stdout, stderr: process.stderr, readFile }) {
   if (args.includes('--help') || args.includes('-h')) {
@@ -287,6 +336,22 @@ export async function runCli(args, io = { stdout: process.stdout, stderr: proces
       const trend = createTrendReport(reports, { weeks });
       io.stdout.write(`${format === 'json' ? JSON.stringify(trend, null, 2) : formatTrendReport(trend, format)}\n`); return 0;
     } catch (error) { io.stderr.write(`Error: cannot create trends: ${error.message}\n`); return 2; }
+  }
+  if (args[0] === '--sla') {
+    let format = 'markdown';
+    const positional = [];
+    for (let i = 1; i < args.length; i++) {
+      if (args[i] === '--format' && args[i + 1]) format = args[++i];
+      else positional.push(args[i]);
+    }
+    if (positional.length !== 1 || !['markdown', 'csv', 'json'].includes(format)) { io.stderr.write(`Error: invalid SLA arguments.\n${usage()}\n`); return 2; }
+    try {
+      const content = positional[0] === '-' ? await new Promise((resolve, reject) => { let data = ''; process.stdin.setEncoding('utf8'); process.stdin.on('data', chunk => data += chunk); process.stdin.on('end', () => resolve(data)); process.stdin.on('error', reject); }) : await io.readFile(positional[0], 'utf8');
+      const reports = JSON.parse(content);
+      if (!Array.isArray(reports)) throw new TypeError('JSON input must be an array of reports.');
+      const sla = createSlaReport(reports);
+      io.stdout.write(`${format === 'json' ? JSON.stringify(sla, null, 2) : formatSlaReport(sla, format)}\n`); return 0;
+    } catch (error) { io.stderr.write(`Error: cannot create SLA report: ${error.message}\n`); return 2; }
   }
   if (args[0] === '--compare') {
     let format = 'markdown', key = 'id';
