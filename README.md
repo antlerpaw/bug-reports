@@ -74,6 +74,7 @@ node tools/triage.mjs --trends --format csv --weeks 12 - < reports.json
 node tools/triage.mjs --compare last-week.json this-week.json
 node tools/triage.mjs --compare old.json new.json --format json --key issue
 node tools/triage.mjs --workload --format csv reports.json
+node tools/triage.mjs --duplikaty --format json reports.json
 npm test
 ```
 
@@ -100,3 +101,6 @@ Exit status is `0` for a complete report, `1` when fields are missing, and `2` f
 The SLA command evaluates resolution time against default targets of 4h (critical), 24h (high), 72h (medium and unspecified) and 168h (low). It recognizes `createdAt`/`created`/`openedAt`, `closedAt`/`resolvedAt`/`completedAt`, and `firstResponseAt`/`respondedAt`. A report without a usable opening date is excluded. Open reports are measured through the selected current time; resolved reports use their recorded resolution time. Response compliance is reported only when a valid first response timestamp is present. Export Markdown, CSV or JSON with `node tools/triage.mjs --sla --format json reports.json` (or use `-` for stdin).
 
 The workload command groups a JSON array by the `assignee` string, trimming surrounding whitespace and grouping missing, null or empty values as unassigned. Other assignee types are rejected. It counts open and closed reports, with both counts broken down by the same severity categories as trends. Dates are not required for counts; the oldest open report uses `createdAt`, `created` or `openedAt`, excluding invalid and future dates. Its zero-based input index, UTC timestamp and age in whole days identify it; ties use the first input row. Markdown is the default, and `--format csv` or `--format json` selects an export. Assignee values are included in output, so use non-personal identifiers when sharing reports.
+
+
+The duplicate report (`--duplikaty`) reads a JSON array from a file or `-` (stdin), and exports Markdown (default), CSV or JSON. Each pair uses zero-based input indices. Titles and optional `keywords` (a string or array of strings) are normalized for case, accents and punctuation. Identical nonempty normalized titles match; otherwise the report flags pairs with at least 0.65 Jaccard similarity across title and keyword tokens. The score is that token similarity even for identical titles. Empty text never matches. These are candidates for human review, not confirmed duplicates. The report emits indices and scores rather than report text; avoid personal data in input files.

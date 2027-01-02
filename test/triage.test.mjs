@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
-import { assessCompleteness, createSummary, detectMobileBlocker, parseReport, suggestLabels, LABELS, findDuplicateReports, createAgeReport, createBatchSummary, createTrendReport, formatTrendReport, createSlaReport, formatSlaReport, compareSnapshots, formatSnapshotDiff, createWorkloadReport, formatWorkloadReport } from '../tools/triage.mjs';
+import { assessCompleteness, createSummary, detectMobileBlocker, parseReport, suggestLabels, LABELS, findDuplicateReports, createAgeReport, createBatchSummary, createTrendReport, formatTrendReport, createSlaReport, formatSlaReport, compareSnapshots, formatSnapshotDiff, createWorkloadReport, formatWorkloadReport, createDuplicateReport, formatDuplicateReport } from '../tools/triage.mjs';
 
 const fixture = name => readFile(new URL(`./fixtures/${name}`, import.meta.url), 'utf8');
 const cli = (...args) => spawnSync(process.execPath, ['tools/triage.mjs', ...args], { encoding: 'utf8' });
@@ -365,5 +365,36 @@ test('workload CLI supports all formats, stdin and rejects invalid input', () =>
     const result = spawnSync(process.execPath, ['tools/triage.mjs', '--workload', '-'], { encoding: 'utf8', input });
     assert.equal(result.status, 2);
     assert.match(result.stderr, /cannot create workload report/);
+  }
+});
+
+
+test('duplicate report compares normalized titles and keyword overlap without empty matches', () => {
+  const result = createDuplicateReport([
+    { title: 'Błąd ekranu!', keywords: ['android', 'menu'] },
+    { title: 'BLAD ekranu', keywords: ['desktop'] },
+    { title: 'menu android', keywords: 'blad ekranu' },
+    { title: 'Sound issue' }, {}, {},
+  ]);
+  assert.deepEqual(result.pairs, [
+    { first: 0, second: 1, similarity: 0.4, reason: 'title' },
+    { first: 0, second: 2, similarity: 1, reason: 'keywords' },
+  ]);
+  assert.deepEqual(createDuplicateReport([]), { reportCount: 0, pairs: [] });
+  for (const rows of [{}, [null], [[]], [{ title: 3 }], [{ keywords: [3] }]]) assert.throws(() => createDuplicateReport(rows));
+});
+test('duplicate report exports all formats and validates CLI arguments and input', () => {
+  const input = JSON.stringify([{ title: 'Blank screen' }, { title: 'blank screen!' }]);
+  for (const format of ['markdown', 'csv', 'json']) {
+    const result = spawnSync(process.execPath, ['tools/triage.mjs', '--duplikaty', '--format', format, '-'], { encoding: 'utf8', input });
+    assert.equal(result.status, 0, result.stderr);
+    if (format === 'json') assert.deepEqual(JSON.parse(result.stdout).pairs, [{ first: 0, second: 1, similarity: 1, reason: 'title' }]);
+    else assert.match(result.stdout, /first_index/);
+  }
+  assert.throws(() => formatDuplicateReport(createDuplicateReport([]), 'yaml'));
+  for (const args of [['--duplikaty'], ['--duplikaty', '--format', 'yaml', '-'], ['--duplikaty', '--unknown'], ['--duplikaty', '-', 'extra'], ['--duplikaty', '--format', 'json', '--format', 'csv', '-']]) assert.equal(cli(...args).status, 2);
+  for (const input of ['{}', '[null]', 'bad json']) {
+    const result = spawnSync(process.execPath, ['tools/triage.mjs', '--duplikaty', '-'], { encoding: 'utf8', input });
+    assert.equal(result.status, 2);
   }
 });

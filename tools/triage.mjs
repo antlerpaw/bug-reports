@@ -98,7 +98,7 @@ export function createSummary(report) {
 const WORD_RE = /[\p{L}\p{N}]+/gu;
 export function normalizeReportText(value) {
   return String(value || '').normalize('NFKD').replace(/[\u0300-\u036f]/gu, '').toLocaleLowerCase()
-    .replace(/[’‘`´]/gu, "'").replace(/['’]/gu, '').match(WORD_RE)?.join(' ') || '';
+    .replace(/ł/gu, 'l').replace(/[’‘`´]/gu, "'").replace(/['’]/gu, '').match(WORD_RE)?.join(' ') || '';
 }
 function reportTokens(report) {
   return new Set(normalizeReportText([report.title, report.game, report.mode, report.steps, report.expected, report.body].filter(Boolean).join(' ')).split(/\s+/u).filter(token => token.length > 1));
@@ -120,6 +120,37 @@ export function findDuplicateReports(reports, threshold = 0.65) {
     if (similarity >= threshold) duplicates.push({ first: a.index, second: b.index, similarity: Number(similarity.toFixed(3)) });
   }
   return duplicates;
+}
+export function createDuplicateReport(reports) {
+  if (!Array.isArray(reports)) throw new TypeError('Reports must be an array.');
+  const items = reports.map((report, index) => {
+    if (!report || typeof report !== 'object' || Array.isArray(report)) throw new TypeError(`Report at index ${index} must be an object.`);
+    if (report.title != null && typeof report.title !== 'string') throw new TypeError(`Title at index ${index} must be a string.`);
+    const keywords = report.keywords ?? [];
+    if (!(typeof keywords === 'string' || (Array.isArray(keywords) && keywords.every(word => typeof word === 'string')))) throw new TypeError(`Keywords at index ${index} must be a string or array of strings.`);
+    const title = normalizeReportText(report.title);
+    const words = normalizeReportText(`${title} ${Array.isArray(keywords) ? keywords.join(' ') : keywords}`);
+    return { title, tokens: new Set(words.split(' ').filter(Boolean)) };
+  });
+  const pairs = [];
+  for (let first = 0; first < items.length; first++) for (let second = first + 1; second < items.length; second++) {
+    const a = items[first], b = items[second];
+    if (!a.tokens.size || !b.tokens.size) continue;
+    let shared = 0;
+    for (const token of a.tokens) if (b.tokens.has(token)) shared++;
+    const similarity = shared / (a.tokens.size + b.tokens.size - shared);
+    const sameTitle = Boolean(a.title && a.title === b.title);
+    if (sameTitle || similarity >= 0.65) pairs.push({ first, second, similarity: Number(similarity.toFixed(3)), reason: sameTitle ? 'title' : 'keywords' });
+  }
+  return { reportCount: reports.length, pairs };
+}
+export function formatDuplicateReport(report, format = 'markdown') {
+  if (!['markdown', 'csv', 'json'].includes(format)) throw new TypeError('format must be markdown, csv or json.');
+  if (format === 'json') return JSON.stringify(report, null, 2);
+  const headers = ['first_index', 'second_index', 'similarity', 'reason'];
+  const rows = report.pairs.map(pair => [pair.first, pair.second, pair.similarity, pair.reason]);
+  if (format === 'csv') return [headers, ...rows].map(row => row.map(csvCell).join(',')).join('\n');
+  return ['### Potential duplicate reports', '', `Reports: ${report.reportCount}; pairs: ${rows.length}. Indices start at 0.`, '', `| ${headers.join(' | ')} |`, `| ${headers.map(() => '---').join(' | ')} |`, ...rows.map(row => `| ${row.join(' | ')} |`)].join('\n');
 }
 export function createAgeReport(reports, { now = new Date(), buckets = [1, 7, 30] } = {}) {
   if (!Array.isArray(reports)) throw new TypeError('Reports must be an array.');
@@ -351,7 +382,7 @@ function parseReportFields(report) {
   return { game: report.game || '', mode: report.mode || '', device: report.device || '', browser: report.browser || '', steps: report.steps || '', expected: report.expected || '', screenshot: report.screenshot ?? null };
 }
 export function usage() {
-  return `Usage: node tools/triage.mjs [--help] <report-file>\n       node tools/triage.mjs --batch [--format text|json] <reports.json>\n       node tools/triage.mjs --trends [--format markdown|csv|json] [--weeks N] <reports.json>\n       node tools/triage.mjs --sla [--format markdown|csv|json] <reports.json>\n       node tools/triage.mjs --workload [--format markdown|csv|json] <reports.json>\n       node tools/triage.mjs --compare <previous.json> <current.json> [--format markdown|json] [--key FIELD]\n\nParse one Markdown or plain-text bug report, analyze batches, compare snapshots, export weekly trends or calculate SLA compliance. Use '-' to read from stdin. Snapshot identities use FIELD, id, number, url, or title. Exit codes: 0 success, 1 incomplete single report, 2 invalid arguments or unreadable input.`;
+  return `Usage: node tools/triage.mjs [--help] <report-file>\n       node tools/triage.mjs --batch [--format text|json] <reports.json>\n       node tools/triage.mjs --trends [--format markdown|csv|json] [--weeks N] <reports.json>\n       node tools/triage.mjs --sla [--format markdown|csv|json] <reports.json>\n       node tools/triage.mjs --workload [--format markdown|csv|json] <reports.json>\n       node tools/triage.mjs --duplikaty [--format markdown|csv|json] <reports.json>\n       node tools/triage.mjs --compare <previous.json> <current.json> [--format markdown|json] [--key FIELD]\n\nParse one Markdown or plain-text bug report, analyze batches, compare snapshots, export weekly trends or calculate SLA compliance. Use '-' to read from stdin. Snapshot identities use FIELD, id, number, url, or title. Exit codes: 0 success, 1 incomplete single report, 2 invalid arguments or unreadable input.`;
 }
 export async function runCli(args, io = { stdout: process.stdout, stderr: process.stderr, readFile }) {
   if (args.includes('--help') || args.includes('-h')) {
@@ -388,6 +419,19 @@ export async function runCli(args, io = { stdout: process.stdout, stderr: proces
       const trend = createTrendReport(reports, { weeks });
       io.stdout.write(`${format === 'json' ? JSON.stringify(trend, null, 2) : formatTrendReport(trend, format)}\n`); return 0;
     } catch (error) { io.stderr.write(`Error: cannot create trends: ${error.message}\n`); return 2; }
+  }
+  if (args[0] === '--duplikaty') {
+    let format = 'markdown', file, seenFormat = false;
+    for (let i = 1; i < args.length; i++) {
+      if (args[i] === '--format' && !seenFormat && args[i + 1] && !args[i + 1].startsWith('-')) { format = args[++i]; seenFormat = true; }
+      else if (!file && (args[i] === '-' || !args[i].startsWith('-'))) file = args[i];
+      else { io.stderr.write('Error: invalid duplicate report arguments.\n'); return 2; }
+    }
+    if (!file || !['markdown', 'csv', 'json'].includes(format)) { io.stderr.write('Error: invalid duplicate report arguments.\n'); return 2; }
+    try {
+      const content = file === '-' ? await new Promise((resolve, reject) => { let data = ''; process.stdin.setEncoding('utf8'); process.stdin.on('data', chunk => data += chunk); process.stdin.on('end', () => resolve(data)); process.stdin.on('error', reject); }) : await io.readFile(file, 'utf8');
+      io.stdout.write(`${formatDuplicateReport(createDuplicateReport(JSON.parse(content)), format)}\n`); return 0;
+    } catch (error) { io.stderr.write(`Error: cannot create duplicate report: ${error.message}\n`); return 2; }
   }
   if (args[0] === '--workload') {
     let format = 'markdown', file, seenFormat = false;
