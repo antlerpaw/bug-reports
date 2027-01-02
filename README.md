@@ -73,6 +73,7 @@ node tools/triage.mjs --trends --format markdown reports.json
 node tools/triage.mjs --trends --format csv --weeks 12 - < reports.json
 node tools/triage.mjs --compare last-week.json this-week.json
 node tools/triage.mjs --compare old.json new.json --format json --key issue
+node tools/triage.mjs --workload --format csv reports.json
 npm test
 ```
 
@@ -95,3 +96,5 @@ Screenshot: no
 Exit status is `0` for a complete report, `1` when fields are missing, and `2` for invalid arguments or unreadable input. A mobile blocker is suggested when a phone or tablet report says the game cannot start, load or render. Fixture reports are fictional and contain no personal data.
 
 The SLA command evaluates resolution time against default targets of 4h (critical), 24h (high), 72h (medium and unspecified) and 168h (low). It recognizes `createdAt`/`created`/`openedAt`, `closedAt`/`resolvedAt`/`completedAt`, and `firstResponseAt`/`respondedAt`. A report without a usable opening date is excluded. Open reports are measured through the selected current time; resolved reports use their recorded resolution time. Response compliance is reported only when a valid first response timestamp is present. Export Markdown, CSV or JSON with `node tools/triage.mjs --sla --format json reports.json` (or use `-` for stdin).
+
+The workload command groups a JSON array by the `assignee` string, trimming surrounding whitespace and grouping missing, null or empty values as unassigned. Other assignee types are rejected. It counts open and closed reports, with both counts broken down by the same severity categories as trends. Dates are not required for counts; the oldest open report uses `createdAt`, `created` or `openedAt`, excluding invalid and future dates. Its zero-based input index, UTC timestamp and age in whole days identify it; ties use the first input row. Markdown is the default, and `--format csv` or `--format json` selects an export. Assignee values are included in output, so use non-personal identifiers when sharing reports.

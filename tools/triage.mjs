@@ -245,6 +245,37 @@ export function formatSlaReport(sla, format = 'markdown') {
   if (sla.breaches.length) { lines.push('', '#### Resolution breaches', ''); for (const row of sla.breaches) lines.push(`- ${row.id}: ${row.elapsedHours}h against ${row.targetHours}h (${row.severity})`); }
   return lines.join('\n');
 }
+export function createWorkloadReport(reports, { now = new Date() } = {}) {
+  if (!Array.isArray(reports)) throw new TypeError('Reports must be an array.');
+  const at = now instanceof Date ? now.getTime() : new Date(now).getTime();
+  if (!Number.isFinite(at)) throw new TypeError('now must be a valid date.');
+  const groups = new Map();
+  reports.forEach((report, index) => {
+    if (!report || typeof report !== 'object' || Array.isArray(report)) throw new TypeError(`Report at index ${index} must be an object.`);
+    if (report.assignee != null && typeof report.assignee !== 'string') throw new TypeError(`Assignee at index ${index} must be a string or null.`);
+    const assignee = report.assignee?.trim() || null;
+    if (!groups.has(assignee)) groups.set(assignee, { assignee, open: 0, closed: 0, bySeverity: Object.fromEntries(SLA_LEVELS.map(level => [level, { open: 0, closed: 0 }])), oldestOpen: null });
+    const group = groups.get(assignee);
+    const status = isClosed(report) ? 'closed' : 'open';
+    group[status]++;
+    group.bySeverity[normalizedSeverity(report)][status]++;
+    const rawDate = report.createdAt ?? report.created ?? report.openedAt;
+    const time = rawDate == null || rawDate === '' ? NaN : new Date(rawDate).getTime();
+    if (status === 'open' && Number.isFinite(time) && time <= at && (!group.oldestOpen || time < Date.parse(group.oldestOpen.createdAt))) {
+      group.oldestOpen = { index, createdAt: new Date(time).toISOString(), ageDays: Math.floor((at - time) / 86400000) };
+    }
+  });
+  return { asOf: new Date(at).toISOString(), assignees: [...groups.values()].sort ( (a, b) => a.assignee === null ? 1 : b.assignee === null ? -1 : a.assignee < b.assignee ? -1 : a.assignee > b.assignee ? 1 : 0) };
+}
+export function formatWorkloadReport(workload, format = 'markdown') {
+  if (!['markdown', 'csv', 'json'].includes(format)) throw new TypeError('format must be markdown, csv or json.');
+  if (format === 'json') return JSON.stringify(workload, null, 2);
+  const headers = ['assignee', 'open', 'closed', ...SLA_LEVELS.flatMap(level => [`${level}_open`, `${level}_closed`]), 'oldest_open_index', 'oldest_open_created_at', 'oldest_open_age_days'];
+  const rows = workload.assignees.map(row => [row.assignee, row.open, row.closed, ...SLA_LEVELS.flatMap(level => [row.bySeverity[level].open, row.bySeverity[level].closed]), row.oldestOpen?.index, row.oldestOpen?.createdAt, row.oldestOpen?.ageDays]);
+  if (format === 'csv') return [headers, ...rows].map(row => row.map(csvCell).join(',')).join('\n');
+  const escape = value => String(value ?? '').replace(/\\/gu, '\\\\').replace(/\|/gu, '\\|').replace(/[\r\n]+/gu, ' ');
+  return ['### Bug report workload', '', `As of ${workload.asOf}`, '', `| ${headers.join(' | ')} |`, `| ${headers.map(() => '---').join(' | ')} |`, ...rows.map(row => `| ${row.map(escape).join(' | ')} |`)].join('\n');
+}
 const CLOSED_STATES = /^(closed|resolved|done|complete|completed)$/iu;
 function snapshotKey(report, index, keyField = 'id') {
   const value = report?.[keyField] ?? report?.id ?? report?.number ?? report?.url ?? report?.title;
@@ -299,7 +330,7 @@ function parseReportFields(report) {
   return { game: report.game || '', mode: report.mode || '', device: report.device || '', browser: report.browser || '', steps: report.steps || '', expected: report.expected || '', screenshot: report.screenshot ?? null };
 }
 export function usage() {
-  return `Usage: node tools/triage.mjs [--help] <report-file>\n       node tools/triage.mjs --batch [--format text|json] <reports.json>\n       node tools/triage.mjs --trends [--format markdown|csv|json] [--weeks N] <reports.json>\n       node tools/triage.mjs --sla [--format markdown|csv|json] <reports.json>\n       node tools/triage.mjs --compare <previous.json> <current.json> [--format markdown|json] [--key FIELD]\n\nParse one Markdown or plain-text bug report, analyze batches, compare snapshots, export weekly trends or calculate SLA compliance. Use '-' to read from stdin. Snapshot identities use FIELD, id, number, url, or title. Exit codes: 0 success, 1 incomplete single report, 2 invalid arguments or unreadable input.`;
+  return `Usage: node tools/triage.mjs [--help] <report-file>\n       node tools/triage.mjs --batch [--format text|json] <reports.json>\n       node tools/triage.mjs --trends [--format markdown|csv|json] [--weeks N] <reports.json>\n       node tools/triage.mjs --sla [--format markdown|csv|json] <reports.json>\n       node tools/triage.mjs --workload [--format markdown|csv|json] <reports.json>\n       node tools/triage.mjs --compare <previous.json> <current.json> [--format markdown|json] [--key FIELD]\n\nParse one Markdown or plain-text bug report, analyze batches, compare snapshots, export weekly trends or calculate SLA compliance. Use '-' to read from stdin. Snapshot identities use FIELD, id, number, url, or title. Exit codes: 0 success, 1 incomplete single report, 2 invalid arguments or unreadable input.`;
 }
 export async function runCli(args, io = { stdout: process.stdout, stderr: process.stderr, readFile }) {
   if (args.includes('--help') || args.includes('-h')) {
@@ -336,6 +367,19 @@ export async function runCli(args, io = { stdout: process.stdout, stderr: proces
       const trend = createTrendReport(reports, { weeks });
       io.stdout.write(`${format === 'json' ? JSON.stringify(trend, null, 2) : formatTrendReport(trend, format)}\n`); return 0;
     } catch (error) { io.stderr.write(`Error: cannot create trends: ${error.message}\n`); return 2; }
+  }
+  if (args[0] === '--workload') {
+    let format = 'markdown', file, seenFormat = false;
+    for (let i = 1; i < args.length; i++) {
+      if (args[i] === '--format' && !seenFormat && args[i + 1] && !args[i + 1].startsWith('-')) { format = args[++i]; seenFormat = true; }
+      else if (!file && (args[i] === '-' || !args[i].startsWith('-'))) file = args[i];
+      else { io.stderr.write('Error: invalid workload arguments.\n'); return 2; }
+    }
+    if (!file || !['markdown', 'csv', 'json'].includes(format)) { io.stderr.write('Error: invalid workload arguments.\n'); return 2; }
+    try {
+      const content = file === '-' ? await new Promise((resolve, reject) => { let data = ''; process.stdin.setEncoding('utf8'); process.stdin.on('data', chunk => data += chunk); process.stdin.on('end', () => resolve(data)); process.stdin.on('error', reject); }) : await io.readFile(file, 'utf8');
+      io.stdout.write(`${formatWorkloadReport(createWorkloadReport(JSON.parse(content)), format)}\n`); return 0;
+    } catch (error) { io.stderr.write(`Error: cannot create workload report: ${error.message}\n`); return 2; }
   }
   if (args[0] === '--sla') {
     let format = 'markdown';

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
-import { assessCompleteness, createSummary, detectMobileBlocker, parseReport, suggestLabels, LABELS, findDuplicateReports, createAgeReport, createBatchSummary, createTrendReport, formatTrendReport, createSlaReport, formatSlaReport, compareSnapshots, formatSnapshotDiff } from '../tools/triage.mjs';
+import { assessCompleteness, createSummary, detectMobileBlocker, parseReport, suggestLabels, LABELS, findDuplicateReports, createAgeReport, createBatchSummary, createTrendReport, formatTrendReport, createSlaReport, formatSlaReport, compareSnapshots, formatSnapshotDiff, createWorkloadReport, formatWorkloadReport } from '../tools/triage.mjs';
 
 const fixture = name => readFile(new URL(`./fixtures/${name}`, import.meta.url), 'utf8');
 const cli = (...args) => spawnSync(process.execPath, ['tools/triage.mjs', ...args], { encoding: 'utf8' });
@@ -294,4 +294,55 @@ test('SLA CLI exports JSON and rejects malformed arguments', () => {
   assert.equal(invalid.status, 2);
   const nonArray = spawnSync(process.execPath, ['tools/triage.mjs', '--sla', '-'], { encoding: 'utf8', input: '{}' });
   assert.equal(nonArray.status, 2);
+});
+
+test('workload groups status and severity and finds oldest dated open report', () => {
+  const result = createWorkloadReport([
+    { assignee: 'team-a', createdAt: '2026-12-30', severity: 'P0' },
+    { assignee: ' team-a ', created: '2026-12-01', priority: 'high' },
+    { assignee: 'team-a', status: 'resolved', severity: 'blocker', createdAt: '2026-01-01' },
+    { assignee: 'team-a', createdAt: '2028-01-01', severity: 'unknown' },
+    { assignee: '', status: 'closed', severity: 'P2' },
+    { assignee: null, openedAt: 'invalid', severity: 'P3' },
+  ], { now: '2027-01-01T00:00:00Z' });
+  assert.equal(result.assignees.length, 2);
+  const [team, unassigned] = result.assignees;
+  assert.equal(team.open, 3);
+  assert.equal(team.closed, 1);
+  assert.deepEqual(team.bySeverity.critical, { open: 1, closed: 1 });
+  assert.deepEqual(team.bySeverity.high, { open: 1, closed: 0 });
+  assert.deepEqual(team.bySeverity.unspecified, { open: 1, closed: 0 });
+  assert.deepEqual(team.oldestOpen, { index: 1, createdAt: '2026-12-01T00:00:00.000Z', ageDays: 31 });
+  assert.equal(unassigned.assignee, null);
+  assert.deepEqual(unassigned.bySeverity.medium, { open: 0, closed: 1 });
+  assert.deepEqual(unassigned.bySeverity.low, { open: 1, closed: 0 });
+  assert.equal(unassigned.oldestOpen, null);
+});
+test('workload validates input and formats escaped Markdown, CSV and JSON', () => {
+  assert.throws(() => createWorkloadReport({}), /array/);
+  for (const row of [null, [], 1]) assert.throws(() => createWorkloadReport([row]), /index 0 must be an object/);
+  assert.throws(() => createWorkloadReport([{ assignee: {} }]), /Assignee at index 0/);
+  assert.throws(() => createWorkloadReport([], { now: 'invalid' }), /valid date/);
+  assert.deepEqual(createWorkloadReport([], { now: '2027-01-01' }).assignees, []);
+  const result = createWorkloadReport([{ assignee: 'team|"a,b"', createdAt: null }], { now: '2027-01-01' });
+  assert.equal(result.assignees[0].oldestOpen, null);
+  assert.match(formatWorkloadReport(result), /team\\\|"a,b"/);
+  assert.match(formatWorkloadReport(result, 'csv'), /"team\|""a,b"""/);
+  assert.deepEqual(JSON.parse(formatWorkloadReport(result, 'json')), result);
+  assert.throws(() => formatWorkloadReport(result, 'yaml'), /format must be/);
+});
+test('workload CLI supports all formats, stdin and rejects invalid input', () => {
+  const input = JSON.stringify([{ assignee: 'team-a', severity: 'P1' }]);
+  for (const format of ['markdown', 'csv', 'json']) {
+    const result = spawnSync(process.execPath, ['tools/triage.mjs', '--workload', '--format', format, '-'], { encoding: 'utf8', input });
+    assert.equal(result.status, 0, result.stderr);
+    if (format === 'json') assert.equal(JSON.parse(result.stdout).assignees[0].bySeverity.high.open, 1);
+    else assert.match(result.stdout, /team-a/);
+  }
+  for (const args of [['--workload'], ['--workload', '--format', 'yaml', '-'], ['--workload', '--unknown', '-'], ['--workload', '-', 'extra'], ['--workload', '--format', 'json', '--format', 'csv', '-']]) assert.equal(cli(...args).status, 2);
+  for (const input of ['{}', '[null]', '[{"assignee":42}]', 'bad json']) {
+    const result = spawnSync(process.execPath, ['tools/triage.mjs', '--workload', '-'], { encoding: 'utf8', input });
+    assert.equal(result.status, 2);
+    assert.match(result.stderr, /cannot create workload report/);
+  }
 });
