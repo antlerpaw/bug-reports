@@ -83,6 +83,8 @@ The compare command diffs two JSON arrays of report snapshots. It reports added 
 
 The report can use English or Polish field names. Example:
 
+The CLI also accepts the Markdown body produced by the GitHub bug report form: answers under `###` field headings can span multiple lines. GitHub's `_No response_` placeholder is treated as missing. For screenshots, `none` means no screenshot; Markdown images and GitHub user-attachment links mean one is attached. Other ambiguous answers remain unspecified.
+
 ```text
 Game: Snake 3D
 Mode: classic

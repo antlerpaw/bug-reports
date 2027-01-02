@@ -22,6 +22,27 @@ test('recognizes bold labels and list formatted fields', () => {
   assert.equal(assessCompleteness(report).complete, true);
 });
 test('rejects non-text report input', () => assert.throws(() => parseReport(null), TypeError));
+test('parses GitHub issue form answers including multiline steps and an attachment', () => {
+  const input = '### Game\n\nSnake 3D\n\n### Mode\n\nclassic\n\n### Device\n\nAndroid phone\n\n### Browser\n\nFirefox\n\n### What happened\n\n1. Open the game\n2. Cannot start: blank screen\n\n### What should happen\n\nGame starts\n\n### Screenshot\n\n![screen](https://example.invalid/image.png)';
+  const report = parseReport(input);
+  assert.equal(report.steps, '1. Open the game\n2. Cannot start: blank screen');
+  assert.equal(report.screenshot, true);
+  assert.equal(assessCompleteness(report).complete, true);
+  assert.equal(detectMobileBlocker(report), true);
+  const result = spawnSync(process.execPath, ['tools/triage.mjs', '-'], { encoding: 'utf8', input });
+  assert.equal(result.status, 0);
+  assert.match(result.stdout, /mobile blocker/);
+});
+test('issue form empty answers and unrelated sections do not become report fields', () => {
+  const report = parseReport('### Game\nSnake\n### Mode\n_No response_\n### What happened\nFirst line\nSteps: keep this line\n### Other\nDevice: phone\n### Screenshot\n_No response_');
+  assert.equal(report.mode, '');
+  assert.equal(report.steps, 'First line\nSteps: keep this line');
+  assert.equal(report.device, '');
+  assert.equal(report.screenshot, null);
+  assert.equal(parseReport('### Screenshot\nnone').screenshot, false);
+  assert.equal(parseReport('### Screenshot\nhttps://github.com/user-attachments/assets/abc').screenshot, true);
+  assert.equal(parseReport('### Screenshot\nmaybe').screenshot, null);
+});
 test('scores completeness and lists every missing field', () => {
   const result = assessCompleteness(parseReport('Game: Snake 3D\nSteps: tap start'));
   assert.equal(result.complete, false);

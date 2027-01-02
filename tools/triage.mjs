@@ -13,14 +13,35 @@ function cleanValue(value) { return value.trim().replace(/^\*+|\*+$/g, '').trim(
 function boolValue(value) {
   const v = value.trim().toLocaleLowerCase();
   if (/^(yes|y|true|tak|jest|attached|zalaczony|załączony|1)$/u.test(v)) return true;
-  if (/^(no|n|false|nie|brak|0)$/u.test(v)) return false;
+  if (/^(no|n|none|false|nie|brak|0)$/u.test(v)) return false;
   return null;
 }
 export function parseReport(source) {
   if (typeof source !== 'string') throw new TypeError('Report must be text.');
   const fields = { game: '', mode: '', device: '', browser: '', steps: '', expected: '', screenshot: null };
   const aliases = new Map(Object.entries(FIELD_ALIASES).flatMap(([key, names]) => names.map(n => [n.toLocaleLowerCase(), key])));
-  for (const line of source.split(/\r?\n/u)) {
+  const lines = source.split(/\r?\n/u);
+  // GitHub issue forms serialize answers under level-three headings.
+  if (lines.some(line => /^\s{0,3}###\s+(.+?)\s*#*\s*$/u.test(line) && aliases.has(line.replace(/^\s{0,3}###\s+/u, '').replace(/\s*#*\s*$/u, '').toLocaleLowerCase()))) {
+    let key = null, answer = [];
+    const flush = () => {
+      if (!key) return;
+      const value = answer.join('\n').trim();
+      const empty = !value || /^_No response_$/iu.test(value);
+      if (key === 'screenshot') {
+        fields.screenshot = empty ? null : boolValue(value);
+        if (!empty && fields.screenshot === null && /(?:!\[[^\]]*\]\([^)]+\)|https:\/\/github\.com\/user-attachments\/assets\/\S+)/iu.test(value)) fields.screenshot = true;
+      } else fields[key] = empty ? '' : value;
+    };
+    for (const line of lines) {
+      const heading = line.match(/^\s{0,3}###\s+(.+?)\s*#*\s*$/u);
+      if (heading) { flush(); key = aliases.get(heading[1].trim().toLocaleLowerCase()) || null; answer = []; }
+      else if (key) answer.push(line);
+    }
+    flush();
+    return fields;
+  }
+  for (const line of lines) {
     const match = line.match(/^\s{0,3}(?:[-*]\s*)?(.*?)\s*:\s*(.*?)\s*$/u);
     if (!match) continue;
     const fieldName = match[1].trim().replace(/^\*+|\*+$/g, '').trim();
